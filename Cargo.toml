@@ -15,6 +15,10 @@ readme = "README.md"
 keywords = ["moe", "llm", "gguf", "inference", "rust"]
 categories = ["science", "command-line-utilities"]
 
+# ECO-11.15 (GSV ECO-9.5c): Rust 1.100 cargo lint, advisory only.
+[lints.cargo]
+unused_dependencies = "warn"
+
 [[bin]]
 name = "rusty"
 path = "src/bin/rusty.rs"
