@@ -693,3 +693,100 @@ fn qwen4_ssm_gate_formula_sanity() {
         gate[0], gate[31], beta[0], a[0], dt[0]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_hc_ffn_mix_real_weight_sanity() {
+    // Sanity only (no oracle parity): blk0 FFN HC tensors (BF16 down_inject/up).
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let norm = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.hc_ffn_norm.weight").expect("norm"),
+    )
+    .expect("dq");
+    let down_inject = dequant(
+        30,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.hc_ffn_down_inject.weight").expect("di"),
+    )
+    .expect("dq");
+    let up = dequant(
+        30,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.hc_ffn_up.weight").expect("up"),
+    )
+    .expect("dq");
+    let n_embd = 2048usize;
+    let hc = 4usize;
+    let hc_dim = n_embd * hc;
+    let hc_lr = 256usize;
+    assert_eq!(norm.len(), hc_dim);
+    assert_eq!(down_inject.len(), hc_dim * (hc_lr + hc));
+    assert_eq!(up.len(), hc_dim * hc_lr);
+    let (down, inject_w) = down_inject.split_at(hc_dim * hc_lr);
+    let x: Vec<f64> = (0..hc_dim).map(|i| ((i as f64) * 0.001).sin()).collect();
+    let eps = 1e-6f64;
+    let mut xn = vec![0.0f64; hc_dim];
+    for s in 0..hc {
+        let base = s * n_embd;
+        let mut ss = 0.0f64;
+        for i in 0..n_embd {
+            let v = x[base + i];
+            ss += v * v;
+        }
+        let inv = 1.0 / ((ss / n_embd as f64) + eps).sqrt();
+        for i in 0..n_embd {
+            let idx = base + i;
+            xn[idx] = x[idx] * inv * (norm[idx] as f64);
+        }
+    }
+    let mut lo = vec![0.0f64; hc_lr];
+    for r in 0..hc_lr {
+        let mut sacc = 0.0f64;
+        let row = &down[r * hc_dim..(r + 1) * hc_dim];
+        for c in 0..hc_dim {
+            sacc += (row[c] as f64) * xn[c];
+        }
+        let v = sacc / (hc as f64);
+        lo[r] = v / (1.0 + (-v).exp());
+    }
+    let mut gate = vec![0.0f64; hc_dim];
+    for r in 0..hc_dim {
+        let mut sacc = 0.0f64;
+        let row = &up[r * hc_lr..(r + 1) * hc_lr];
+        for c in 0..hc_lr {
+            sacc += (row[c] as f64) * lo[c];
+        }
+        gate[r] = 1.0 / (1.0 + (-sacc).exp());
+    }
+    let mut mixed = vec![0.0f64; n_embd];
+    for s in 0..hc {
+        let base = s * n_embd;
+        for i in 0..n_embd {
+            mixed[i] += xn[base + i] * gate[base + i];
+        }
+    }
+    for v in &mut mixed {
+        *v /= hc as f64;
+    }
+    let mut inject = vec![0.0f64; hc];
+    for r in 0..hc {
+        let mut sacc = 0.0f64;
+        let row = &inject_w[r * hc_dim..(r + 1) * hc_dim];
+        for c in 0..hc_dim {
+            sacc += (row[c] as f64) * xn[c];
+        }
+        inject[r] = sacc / (hc as f64);
+    }
+    assert!(mixed.iter().all(|v| v.is_finite()));
+    assert!(inject.iter().all(|v| v.is_finite()));
+    eprintln!(
+        "HC ffn sanity mixed_sum={} inject={:?} mixed0={} mixed2047={}",
+        mixed.iter().sum::<f64>(),
+        inject,
+        mixed[0],
+        mixed[n_embd - 1]
+    );
+}
