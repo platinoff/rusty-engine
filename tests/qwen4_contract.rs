@@ -1,0 +1,44 @@
+use rusty_engine::gguf::parse_file;
+use std::path::PathBuf;
+
+fn qwen4_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/models")
+}
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_tensor_contract_blk0() {
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    assert!(shard2.exists(), "missing {}", shard2.display());
+    assert!(shard3.exists(), "missing {}", shard3.display());
+    let f2 = parse_file(&shard2, 64 * 1024).expect("parse shard2");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let tensors: Vec<_> = f2.tensors.iter().chain(f3.tensors.iter()).collect();
+    let must: &[(&str, &[usize])] = &[
+        ("token_embd.weight", &[2048, 248320]),
+        ("output.weight", &[2048, 248320]),
+        ("blk.0.attn_qkv_gate.weight", &[2048, 12288]),
+        ("blk.0.ssm_out.weight", &[4096, 2048]),
+        ("blk.0.ssm_norm.weight", &[128]),
+        ("blk.0.ssm_conv1d.weight", &[4, 8192]),
+        ("blk.0.ffn_gate_inp.weight", &[2048, 256]),
+        ("blk.0.ffn_gate_exps.weight", &[2048, 512, 256]),
+        ("blk.0.ffn_up_exps.weight", &[2048, 512, 256]),
+        ("blk.0.ffn_down_exps.weight", &[512, 2048, 256]),
+        ("blk.0.ffn_gate_shexp.weight", &[2048, 512]),
+        ("blk.0.ffn_up_shexp.weight", &[2048, 512]),
+        ("blk.0.ffn_down_shexp.weight", &[512, 2048]),
+        ("blk.0.ffn_gate_inp_shexp.weight", &[2048]),
+        ("blk.0.hc_attn_norm.weight", &[8192]),
+        ("blk.0.hc_ffn_norm.weight", &[8192]),
+    ];
+    for (name, dims) in must {
+        let t = tensors
+            .iter()
+            .find(|t| t.name == *name)
+            .unwrap_or_else(|| panic!("missing tensor {name}"));
+        assert_eq!(t.dims.as_slice(), *dims, "dims mismatch for {name}");
+    }
+}
