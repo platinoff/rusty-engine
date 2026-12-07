@@ -68,3 +68,20 @@ fn qwen4_shexp_q8_dequant_smoke() {
     assert_eq!(vals.len(), 2048 * 512);
     assert!(vals.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_routed_expert_q4k_dequant_smoke() {
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let file = parse_file(&shard2, 64 * 1024).expect("parse shard2");
+    let bytes =
+        read_tensor_bytes(&shard2, &file, "blk.0.ffn_gate_exps.weight").expect("read tensor");
+    // One expert: [2048,512] Q4_K = 1048576 values = 589824 bytes.
+    let one = &bytes[..589_824];
+    let vals = dequant(12, one).expect("dequant q4_k");
+    assert_eq!(vals.len(), 2048 * 512);
+    assert!(vals.iter().all(|v| v.is_finite()));
+}
