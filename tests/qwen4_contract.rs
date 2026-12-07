@@ -192,3 +192,92 @@ fn qwen4_l0_e208_ffn_parity_anchor() {
         out[2047]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 expert pack from L:/gsv_mirror"]
+fn qwen4_ffn_parity_anchors_l1_l2_l39() {
+    use rusty_engine::quant::dequant;
+    use std::io::{Read, Seek, SeekFrom};
+    let cases: &[(usize, usize, &str, f64, f64, f64, f64, f64, f64)] = &[
+        (
+            1,
+            9,
+            "L01",
+            -11.06009565795,
+            -0.3250022323687,
+            0.1679619094651,
+            0.2079068042850,
+            -0.3090628117201,
+            -0.03798364285510,
+        ),
+        (
+            2,
+            253,
+            "L02",
+            -1.678047428291,
+            -0.2014818347655,
+            0.2262845713529,
+            -0.09074041487049,
+            -0.01587508136797,
+            -0.1621627246523,
+        ),
+        (
+            39,
+            224,
+            "L39",
+            81.92273905520,
+            0.4326282367777,
+            1.170997180126,
+            0.6566621053272,
+            -0.4180613497220,
+            -0.08314949011155,
+        ),
+    ];
+    let x = deterministic_hidden(7, 0);
+    for (layer, expert, tag, sum_e, o0, o1, o100, o1024, o2047) in cases {
+        let pack = std::path::PathBuf::from(format!(
+            "L:/gsv_mirror/models/gsv-qwen4-35b-a3b/expert-pack/experts-{}.pack",
+            tag
+        ));
+        if !pack.exists() {
+            eprintln!("skip missing {}", pack.display());
+            continue;
+        }
+        let rec = 589824u64 * 3;
+        let off = (*expert as u64) * rec;
+        let mut f = std::fs::File::open(&pack).expect("open pack");
+        f.seek(SeekFrom::Start(off)).unwrap();
+        let mut gate_b = vec![0u8; 589824];
+        let mut up_b = vec![0u8; 589824];
+        let mut down_b = vec![0u8; 589824];
+        f.read_exact(&mut gate_b).unwrap();
+        f.read_exact(&mut up_b).unwrap();
+        f.read_exact(&mut down_b).unwrap();
+        let gate = dequant(12, &gate_b).expect("dq gate");
+        let up = dequant(12, &up_b).expect("dq up");
+        let down = dequant(12, &down_b).expect("dq down");
+        let g = matvec(512, 2048, &gate, &x);
+        let u = matvec(512, 2048, &up, &x);
+        let act: Vec<f64> = g
+            .iter()
+            .zip(u.iter())
+            .map(|(gv, uv)| silu(*gv) * *uv)
+            .collect();
+        let out = matvec(2048, 512, &down, &act);
+        assert!(
+            out.iter().all(|v| v.is_finite()),
+            "non-finite layer={layer} expert={expert}"
+        );
+        let sum: f64 = out.iter().sum();
+        let tol = 1e-4;
+        assert!(
+            (sum - sum_e).abs() < tol,
+            "sum layer={layer} expert={expert} got={sum} expected={sum_e}"
+        );
+        assert!((out[0] - o0).abs() < tol, "out0 layer={layer}");
+        assert!((out[1] - o1).abs() < tol, "out1 layer={layer}");
+        assert!((out[100] - o100).abs() < tol, "out100 layer={layer}");
+        assert!((out[1024] - o1024).abs() < tol, "out1024 layer={layer}");
+        assert!((out[2047] - o2047).abs() < tol, "out2047 layer={layer}");
+    }
+}
