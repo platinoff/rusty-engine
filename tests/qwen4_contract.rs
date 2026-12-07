@@ -584,3 +584,51 @@ fn qwen4_ssm_tensors_loadable_smoke() {
     assert_eq!(qkv.len(), 2048 * 12288 / 32 * 34);
     assert!(ssm_out.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_ssm_beta_alpha_split_sanity() {
+    // Sanity only (no oracle parity): split fused beta_alpha per llama.cpp qwen4exp
+    // build_layer_attn_linear: first num_v_heads rows = beta, next = alpha.
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let ba = dequant(
+        30,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_beta_alpha.weight").expect("ba"),
+    )
+    .expect("dq");
+    let n_embd = 2048usize;
+    let num_v_heads = 32usize;
+    let rows = num_v_heads * 2;
+    assert_eq!(ba.len(), n_embd * rows);
+    let (beta_w, alpha_w) = ba.split_at(n_embd * num_v_heads);
+    assert_eq!(beta_w.len(), n_embd * num_v_heads);
+    assert_eq!(alpha_w.len(), n_embd * num_v_heads);
+    assert!(beta_w.iter().all(|v| v.is_finite()));
+    assert!(alpha_w.iter().all(|v| v.is_finite()));
+    // Synthetic projection sanity: y = W*x for one token (x len 2048).
+    let x: Vec<f64> = (0..n_embd).map(|i| ((i as f64) * 0.001).sin()).collect();
+    let mut beta = vec![0.0f64; num_v_heads];
+    let mut alpha = vec![0.0f64; num_v_heads];
+    for r in 0..num_v_heads {
+        let brow = &beta_w[r * n_embd..(r + 1) * n_embd];
+        let arow = &alpha_w[r * n_embd..(r + 1) * n_embd];
+        let mut sb = 0.0f64;
+        let mut sa = 0.0f64;
+        for c in 0..n_embd {
+            sb += (brow[c] as f64) * x[c];
+            sa += (arow[c] as f64) * x[c];
+        }
+        beta[r] = 1.0 / (1.0 + (-sb).exp()); // oracle: sigmoid(beta)
+        alpha[r] = sa; // raw alpha (softplus applied later with dt/a)
+    }
+    assert!(beta.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+    assert!(alpha.iter().all(|v| v.is_finite()));
+    eprintln!(
+        "beta_alpha sanity beta0={} beta31={} alpha0={} alpha31={}",
+        beta[0], beta[31], alpha[0], alpha[31]
+    );
+}
