@@ -67,6 +67,13 @@ fn qwen4_shexp_q8_dequant_smoke() {
     let vals = dequant(8, &bytes).expect("dequant q8_0");
     assert_eq!(vals.len(), 2048 * 512);
     assert!(vals.iter().all(|v| v.is_finite()));
+    // Regression anchor (rusty-engine dequant_q8_0, blk.0 gate_shexp).
+    let sum: f64 = vals.iter().map(|v| *v as f64).sum();
+    assert!((sum - 17.107444286346436).abs() < 1e-6, "sum drift: {sum}");
+    assert!((vals[0] as f64 - (-0.009920597)).abs() < 1e-6);
+    assert!((vals[1] as f64 - 0.035052776).abs() < 1e-6);
+    assert!((vals[100] as f64 - 0.029436111).abs() < 1e-6);
+    assert!((vals[vals.len() - 1] as f64 - (-0.028060913)).abs() < 1e-6);
 }
 
 #[test]
@@ -84,4 +91,14 @@ fn qwen4_routed_expert_q4k_dequant_smoke() {
     let vals = dequant(12, one).expect("dequant q4_k");
     assert_eq!(vals.len(), 2048 * 512);
     assert!(vals.iter().all(|v| v.is_finite()));
+    // Regression anchor (rusty-engine dequant_q4_k, blk.0 gate_exps expert 0).
+    let sum: f64 = vals.iter().map(|v| *v as f64).sum();
+    assert!(
+        (sum - (-79.88164007663727)).abs() < 1e-6,
+        "sum drift: {sum}"
+    );
+    assert!((vals[0] as f64 - 0.021850348).abs() < 1e-6);
+    assert!((vals[1] as f64 - (-0.04829371)).abs() < 1e-6);
+    assert!((vals[100] as f64 - (-0.00037670135)).abs() < 1e-6);
+    assert!((vals[vals.len() - 1] as f64 - (-0.0076169968)).abs() < 1e-6);
 }
