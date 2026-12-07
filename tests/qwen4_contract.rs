@@ -632,3 +632,64 @@ fn qwen4_ssm_beta_alpha_split_sanity() {
         beta[0], beta[31], alpha[0], alpha[31]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_ssm_gate_formula_sanity() {
+    // Sanity only (no oracle parity). Formula from llama.cpp qwen4exp:
+    // beta=sigmoid(beta_proj), alpha_biased=alpha_proj+ssm_dt.bias,
+    // gate=softplus(alpha_biased)*ssm_a  (ssm_a stores -A_log.exp() factor).
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let ba = dequant(
+        30,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_beta_alpha.weight").expect("ba"),
+    )
+    .expect("dq");
+    let dt = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_dt.bias").expect("dt"),
+    )
+    .expect("dq");
+    let a = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_a").expect("a"),
+    )
+    .expect("dq");
+    let n_embd = 2048usize;
+    let n_v = 32usize;
+    assert_eq!(ba.len(), n_embd * n_v * 2);
+    assert_eq!(dt.len(), n_v);
+    assert_eq!(a.len(), n_v);
+    let (beta_w, alpha_w) = ba.split_at(n_embd * n_v);
+    let x: Vec<f64> = (0..n_embd).map(|i| ((i as f64) * 0.001).sin()).collect();
+    let mut gate = vec![0.0f64; n_v];
+    let mut beta = vec![0.0f64; n_v];
+    for r in 0..n_v {
+        let mut sb = 0.0f64;
+        let mut sa = 0.0f64;
+        let brow = &beta_w[r * n_embd..(r + 1) * n_embd];
+        let arow = &alpha_w[r * n_embd..(r + 1) * n_embd];
+        for c in 0..n_embd {
+            sb += (brow[c] as f64) * x[c];
+            sa += (arow[c] as f64) * x[c];
+        }
+        beta[r] = 1.0 / (1.0 + (-sb).exp());
+        let alpha_biased = sa + (dt[r] as f64);
+        let softplus = if alpha_biased > 20.0 {
+            alpha_biased
+        } else {
+            (1.0 + alpha_biased.exp()).ln()
+        };
+        gate[r] = softplus * (a[r] as f64);
+    }
+    assert!(beta.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+    assert!(gate.iter().all(|v| v.is_finite()));
+    eprintln!(
+        "gate sanity gate0={} gate31={} beta0={} a0={} dt0={}",
+        gate[0], gate[31], beta[0], a[0], dt[0]
+    );
+}
