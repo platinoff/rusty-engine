@@ -790,3 +790,39 @@ fn qwen4_hc_ffn_mix_real_weight_sanity() {
         mixed[n_embd - 1]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_ssm_norm_real_weight_sanity() {
+    // Sanity only (no oracle parity): blk0 ssm_norm is per-head RMSNorm weight [head_v_dim=128].
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let norm = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_norm.weight").expect("norm"),
+    )
+    .expect("dq");
+    assert_eq!(norm.len(), 128);
+    assert!(norm.iter().all(|v| v.is_finite()));
+    let x: Vec<f64> = (0..128).map(|i| ((i as f64) * 0.01).cos()).collect();
+    let mut ss = 0.0f64;
+    for v in &x {
+        ss += v * v;
+    }
+    let inv = 1.0 / ((ss / 128.0) + 1e-6f64).sqrt();
+    let y: Vec<f64> = x
+        .iter()
+        .zip(norm.iter())
+        .map(|(v, w)| v * inv * (*w as f64))
+        .collect();
+    assert!(y.iter().all(|v| v.is_finite()));
+    eprintln!(
+        "ssm_norm sanity sum={} y0={} y127={}",
+        y.iter().sum::<f64>(),
+        y[0],
+        y[127]
+    );
+}
