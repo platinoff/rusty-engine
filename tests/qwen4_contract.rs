@@ -19,10 +19,17 @@ fn qwen4_tensor_contract_blk0() {
     let must: &[(&str, &[usize])] = &[
         ("token_embd.weight", &[2048, 248320]),
         ("output.weight", &[2048, 248320]),
+        ("output_hc_norm.weight", &[8192]),
+        ("output_hc_down.weight", &[8192, 256]),
+        ("output_hc_up.weight", &[256, 8192]),
+        ("per_layer_token_embd.weight", &[128, 160003584]),
         ("blk.0.attn_qkv_gate.weight", &[2048, 12288]),
         ("blk.0.ssm_out.weight", &[4096, 2048]),
         ("blk.0.ssm_norm.weight", &[128]),
+        ("blk.0.ssm_a", &[32]),
+        ("blk.0.ssm_dt.bias", &[32]),
         ("blk.0.ssm_conv1d.weight", &[4, 8192]),
+        ("blk.0.ssm_beta_alpha.weight", &[2048, 64]),
         ("blk.0.ffn_gate_inp.weight", &[2048, 256]),
         ("blk.0.ffn_gate_exps.weight", &[2048, 512, 256]),
         ("blk.0.ffn_up_exps.weight", &[2048, 512, 256]),
@@ -33,6 +40,10 @@ fn qwen4_tensor_contract_blk0() {
         ("blk.0.ffn_gate_inp_shexp.weight", &[2048]),
         ("blk.0.hc_attn_norm.weight", &[8192]),
         ("blk.0.hc_ffn_norm.weight", &[8192]),
+        ("blk.0.hc_attn_up.weight", &[256, 8192]),
+        ("blk.0.hc_ffn_up.weight", &[256, 8192]),
+        ("blk.0.hc_attn_down_inject.weight", &[8192, 260]),
+        ("blk.0.hc_ffn_down_inject.weight", &[8192, 260]),
     ];
     for (name, dims) in must {
         let t = tensors
