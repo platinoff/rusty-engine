@@ -505,12 +505,32 @@ fn qwen4_hc_mix_real_weight_sanity() {
     }
     assert!(mixed.iter().all(|v| v.is_finite()));
     assert!(inject.iter().all(|v| v.is_finite()));
+    // Combine sanity (formula-only, real inject from real weights): residual + block_out * 2*sigmoid(inject_s)
+    let block_out: Vec<f64> = (0..n_embd)
+        .map(|i| ((i as f64) * 0.002).cos() * 0.01)
+        .collect();
+    let mut combined = x.clone();
+    for s in 0..hc {
+        let w = (1.0 / (1.0 + (-inject[s]).exp())) * 2.0;
+        let base = s * n_embd;
+        for i in 0..n_embd {
+            combined[base + i] += block_out[i] * w;
+        }
+    }
+    assert!(combined.iter().all(|v| v.is_finite()));
+    let max_abs_delta = combined
+        .iter()
+        .zip(x.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f64, f64::max);
+    assert!(max_abs_delta > 0.0, "combine should modify residual");
     eprintln!(
-        "HC sanity mixed_sum={} inject={:?} mixed0={} mixed2047={}",
+        "HC sanity mixed_sum={} inject={:?} mixed0={} mixed2047={} combine_delta_max={}",
         mixed.iter().sum::<f64>(),
         inject,
         mixed[0],
-        mixed[n_embd - 1]
+        mixed[n_embd - 1],
+        max_abs_delta
     );
 }
 
