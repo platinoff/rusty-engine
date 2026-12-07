@@ -53,3 +53,18 @@ fn qwen4_tensor_contract_blk0() {
         assert_eq!(t.dims.as_slice(), *dims, "dims mismatch for {name}");
     }
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_shexp_q8_dequant_smoke() {
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let file = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let bytes =
+        read_tensor_bytes(&shard3, &file, "blk.0.ffn_gate_shexp.weight").expect("read tensor");
+    let vals = dequant(8, &bytes).expect("dequant q8_0");
+    assert_eq!(vals.len(), 2048 * 512);
+    assert!(vals.iter().all(|v| v.is_finite()));
+}
