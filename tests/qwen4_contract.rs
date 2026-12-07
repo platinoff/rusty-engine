@@ -513,3 +513,54 @@ fn qwen4_hc_mix_real_weight_sanity() {
         mixed[n_embd - 1]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_ssm_tensors_loadable_smoke() {
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    // shard3 (dtypes confirmed via moe-gguf-tensors)
+    let ssm_out = dequant(
+        8,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_out.weight").expect("ssm_out"),
+    )
+    .expect("dq");
+    assert_eq!(ssm_out.len(), 4096 * 2048);
+    let ssm_norm = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_norm.weight").expect("norm"),
+    )
+    .expect("dq");
+    assert_eq!(ssm_norm.len(), 128);
+    let conv = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_conv1d.weight").expect("conv"),
+    )
+    .expect("dq");
+    assert_eq!(conv.len(), 4 * 8192);
+    let a = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_a").expect("a"),
+    )
+    .expect("dq");
+    assert_eq!(a.len(), 32);
+    let dt = dequant(
+        0,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_dt.bias").expect("dt"),
+    )
+    .expect("dq");
+    assert_eq!(dt.len(), 32);
+    let ba = dequant(
+        30,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.ssm_beta_alpha.weight").expect("ba"),
+    )
+    .expect("dq");
+    assert_eq!(ba.len(), 2048 * 64);
+    // shard3: fused qkv_gate (Q8_0 dtype 8)
+    let qkv = read_tensor_bytes(&shard3, &f3, "blk.0.attn_qkv_gate.weight").expect("qkv bytes");
+    assert_eq!(qkv.len(), 2048 * 12288 / 32 * 34);
+    assert!(ssm_out.iter().all(|v| v.is_finite()));
+}
