@@ -370,3 +370,41 @@ fn qwen4_ffn_parity_anchors_l10_l20_l30() {
         assert!((out[2047] - o2047).abs() < tol, "out2047 layer={layer}");
     }
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_hc_tensors_loadable_smoke() {
+    use rusty_engine::gguf::read_tensor_bytes;
+    use rusty_engine::quant::dequant;
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f2 = parse_file(&shard2, 64 * 1024).expect("parse shard2");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    // F32 norm (shard2)
+    let norm = dequant(
+        0,
+        &read_tensor_bytes(&shard2, &f2, "blk.0.hc_attn_norm.weight").expect("norm"),
+    )
+    .expect("dq norm");
+    assert_eq!(norm.len(), 8192);
+    assert!(norm.iter().all(|v| v.is_finite()));
+    // Q8_0 attn down/up (confirmed dtype=8, shard3)
+    let down = dequant(
+        8,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.hc_attn_down_inject.weight").expect("down"),
+    )
+    .expect("dq down");
+    assert_eq!(down.len(), 8192 * 260);
+    assert!(down.iter().all(|v| v.is_finite()));
+    let up = dequant(
+        8,
+        &read_tensor_bytes(&shard3, &f3, "blk.0.hc_attn_up.weight").expect("up"),
+    )
+    .expect("dq up");
+    assert_eq!(up.len(), 256 * 8192);
+    assert!(up.iter().all(|v| v.is_finite()));
+    // BF16 ffn tensors exist (dtype=30) - just check bytes are readable.
+    let up_bf16 = read_tensor_bytes(&shard3, &f3, "blk.0.hc_ffn_up.weight").expect("bf16 up bytes");
+    assert_eq!(up_bf16.len(), 256 * 8192 * 2);
+}
