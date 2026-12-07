@@ -102,3 +102,93 @@ fn qwen4_routed_expert_q4k_dequant_smoke() {
     assert!((vals[100] as f64 - (-0.00037670135)).abs() < 1e-6);
     assert!((vals[vals.len() - 1] as f64 - (-0.0076169968)).abs() < 1e-6);
 }
+
+fn deterministic_hidden(seed: u64, token: usize) -> Vec<f64> {
+    (0..2048)
+        .map(|i| {
+            let h = (i as u64 + 1)
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add((token as u64 + 1).wrapping_mul(1442695040888963407))
+                .wrapping_add(seed.wrapping_mul(2862933555777941757));
+            let u = (h >> 33) as f64 / u32::MAX as f64;
+            u * 2.0 - 1.0
+        })
+        .collect()
+}
+
+fn matvec(rows: usize, cols: usize, w: &[f32], x: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0f64; rows];
+    for r in 0..rows {
+        let mut s = 0.0f64;
+        let row = &w[r * cols..(r + 1) * cols];
+        for c in 0..cols {
+            s += (row[c] as f64) * x[c];
+        }
+        out[r] = s;
+    }
+    out
+}
+
+fn silu(x: f64) -> f64 {
+    x / (1.0 + (-x).exp())
+}
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 expert pack from L:/gsv_mirror"]
+fn qwen4_l0_e208_ffn_parity_anchor() {
+    use rusty_engine::quant::dequant;
+    use std::io::{Read, Seek, SeekFrom};
+    let pack = std::path::PathBuf::from(
+        "L:/gsv_mirror/models/gsv-qwen4-35b-a3b/expert-pack/experts-L00.pack",
+    );
+    if !pack.exists() {
+        eprintln!("skip: missing {}", pack.display());
+        return;
+    }
+    let rec = 589824u64 * 3;
+    let off = 208u64 * rec;
+    let mut f = std::fs::File::open(&pack).expect("open pack");
+    f.seek(SeekFrom::Start(off)).unwrap();
+    let mut gate_b = vec![0u8; 589824];
+    let mut up_b = vec![0u8; 589824];
+    let mut down_b = vec![0u8; 589824];
+    f.read_exact(&mut gate_b).unwrap();
+    f.read_exact(&mut up_b).unwrap();
+    f.read_exact(&mut down_b).unwrap();
+    let gate = dequant(12, &gate_b).expect("dq gate");
+    let up = dequant(12, &up_b).expect("dq up");
+    let down = dequant(12, &down_b).expect("dq down");
+    let x = deterministic_hidden(7, 0);
+    // GSV reference orientation: gate/up [512 rows x 2048 cols], down [2048 rows x 512 cols]
+    let g = matvec(512, 2048, &gate, &x);
+    let u = matvec(512, 2048, &up, &x);
+    let act: Vec<f64> = g
+        .iter()
+        .zip(u.iter())
+        .map(|(gv, uv)| silu(*gv) * *uv)
+        .collect();
+    let out = matvec(2048, 512, &down, &act);
+    assert_eq!(out.len(), 2048);
+    assert!(out.iter().all(|v| v.is_finite()));
+    let sum: f64 = out.iter().sum();
+    // Anchor from GSV routed_expert_real_reference (QWEN4_VERSUS_L0_E208_FFN_ANCHOR_2026-12-07.json)
+    let tol = 1e-4;
+    assert!((sum - 4.612756886571).abs() < tol, "sum {sum}");
+    assert!((out[0] - (-0.1103047628014)).abs() < tol, "out0 {}", out[0]);
+    assert!((out[1] - 0.2879621582031).abs() < tol, "out1 {}", out[1]);
+    assert!(
+        (out[100] - (-0.2993801310678)).abs() < tol,
+        "out100 {}",
+        out[100]
+    );
+    assert!(
+        (out[1024] - (-0.08160162011058)).abs() < tol,
+        "out1024 {}",
+        out[1024]
+    );
+    assert!(
+        (out[2047] - (-0.01483143008763)).abs() < tol,
+        "out2047 {}",
+        out[2047]
+    );
+}
