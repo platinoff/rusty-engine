@@ -288,14 +288,37 @@ pub fn gated_delta_net_1tok(
     (out, st)
 }
 
+fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
+    let q8_bytes = (m * n / 32) * 34;
+    let bf16_bytes = m * n * 2;
+    if w.len() == q8_bytes {
+        return crate::kernel::matvec_q8_0(w, m, n, x);
+    }
+    if w.len() == bf16_bytes {
+        let mut out = vec![0.0f32; m];
+        for row in 0..m {
+            let mut acc = 0.0f32;
+            let base = row * n * 2;
+            for col in 0..n {
+                let bits = u16::from_le_bytes([w[base + col * 2], w[base + col * 2 + 1]]);
+                acc += f32::from_bits((bits as u32) << 16) * x[col];
+            }
+            out[row] = acc;
+        }
+        return out;
+    }
+    let wlen = w.len();
+    panic!("matvec_auto: unsupported bytes={wlen} for m={m} n={n} (q8={q8_bytes} bf16={bf16_bytes})");
+}
+
 /// Minimal 1-token HC mix (no fused op). Returns (mixed[n_embd], inject[hc]).
-/// x: residual [n_embd*hc], norm_w [n_embd*hc], down_inject_w: Q8_0 bytes [260 rows x 8192], up_w: Q8_0 bytes [256 rows x 8192].
+/// x: residual [n_embd*hc], norm_w [n_embd*hc], down_inject_w: Q8_0/BF16 bytes [260 rows x 8192], up_w: Q8_0/BF16 bytes [256 rows x 8192].
 pub fn hc_mix_1tok(
-    x: &[f32], norm_w: &[f32], down_inject_q8: &[u8], up_q8: &[u8],
+    x: &[f32], norm_w: &[f32], down_inject_w: &[u8], up_w: &[u8],
     n_embd: usize, hc: usize, hc_lr: usize,
 ) -> (Vec<f32>, Vec<f32>) {
     let hc_dim = n_embd * hc;
-    // grouped RMSNorm: reshape to [n_embd,hc], rms over n_embd per stream then scale by gamma [n_embd,hc]
+    // grouped RMSNorm: per stream then scale by gamma [n_embd,hc]
     let mut xn = vec![0.0f32; hc_dim];
     for c in 0..hc {
         let mut ss = 0.0f32;
@@ -307,18 +330,15 @@ pub fn hc_mix_1tok(
         }
     }
     // down_inject: 260 x 8192
-    let di = crate::kernel::matvec_q8_0(down_inject_q8, hc_lr + hc, hc_dim, &xn);
+    let di = matvec_auto(down_inject_w, hc_lr + hc, hc_dim, &xn);
     let mut lo = di[..hc_lr].to_vec();
     let mut inject = di[hc_lr..].to_vec();
     let inv_hc = 1.0 / hc as f32;
     for v in lo.iter_mut() { *v *= inv_hc; }
     for v in inject.iter_mut() { *v *= inv_hc; }
-    // silu
     for v in lo.iter_mut() { *v = *v / (1.0 + (-*v).exp()); }
-    // up: 256 x 8192? wait up is [256,8192] => 256 rows, 8192 in -> out 256? but we need gate [hc_dim]=8192.
-    // Actually up takes lo[hc_lr] and outputs hc_dim.
-    let gate = crate::kernel::matvec_q8_0(up_q8, hc_dim, hc_lr, &lo);
-    // gated = xn * sigmoid(gate), then mean over hc
+    // up: 8192 x 256? actual GGUF [256,8192] means ne0=256,ne1=8192 => 8192 rows x 256 cols
+    let gate = matvec_auto(up_w, hc_dim, hc_lr, &lo);
     let mut gated = vec![0.0f32; hc_dim];
     for i in 0..hc_dim { gated[i] = xn[i] * (1.0/(1.0+(-gate[i]).exp())); }
     let mut mixed = vec![0.0f32; n_embd];
