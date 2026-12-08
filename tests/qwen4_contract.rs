@@ -1027,3 +1027,61 @@ fn qwen4_metadata_keys_for_block_dims() {
         }
     }
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF metadata+tensors from data/models"]
+fn qwen4_qkv_gate_dim_arithmetic() {
+    // Arithmetic only, no semantic claim. No MTP.
+    let dir = qwen4_dir();
+    let shard1 = dir.join("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f1 = parse_file(&shard1, 32 * 1024 * 1024).expect("parse shard1");
+    let f3 = parse_file(&shard3, 1024 * 1024).expect("parse shard3");
+    let get_u32 = |name: &str| -> u32 {
+        for (k, v) in &f1.metadata {
+            if k == name {
+                if let rusty_engine::gguf::Value::U32(x) = v {
+                    return *x;
+                }
+                if let rusty_engine::gguf::Value::I32(x) = v {
+                    return *x as u32;
+                }
+            }
+        }
+        panic!("missing meta {name}");
+    };
+    let embd = get_u32("qwen4exp.embedding_length");
+    let inner = get_u32("qwen4exp.ssm.inner_size");
+    let state = get_u32("qwen4exp.ssm.state_size");
+    let groups = get_u32("qwen4exp.ssm.group_count");
+    let dt_rank = get_u32("qwen4exp.ssm.time_step_rank");
+    let heads = get_u32("qwen4exp.attention.head_count");
+    let kv = get_u32("qwen4exp.attention.head_count_kv");
+    let key_len = get_u32("qwen4exp.attention.key_length");
+    let val_len = get_u32("qwen4exp.attention.value_length");
+    let qkv = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.attn_qkv_gate.weight")
+        .unwrap();
+    let conv = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_conv1d.weight")
+        .unwrap();
+    let ba = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_beta_alpha.weight")
+        .unwrap();
+    eprintln!("embd={embd} inner={inner} state={state} groups={groups} dt_rank={dt_rank} heads={heads} kv={kv} key_len={key_len} val_len={val_len}");
+    eprintln!("qkv_gate dims={:?} out={}", qkv.dims, qkv.dims[1]);
+    eprintln!("conv dims={:?}", conv.dims);
+    eprintln!("beta_alpha dims={:?}", ba.dims);
+    eprintln!("qkv_out/inner={}", qkv.dims[1] as u32 / inner);
+    eprintln!("conv_channels={}", conv.dims[1]);
+    eprintln!("beta_alpha_rows={}", ba.dims[1]);
+    assert_eq!(qkv.dims[1] as u32, inner * 3);
+    assert_eq!(conv.dims[1] as u32, inner * 2);
+    assert_eq!(ba.dims[1] as u32, dt_rank * 2);
+}
