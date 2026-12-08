@@ -1228,3 +1228,81 @@ fn qwen4_hc_ple_ssm_tensor_inventory() {
         }
     }
 }
+
+#[test]
+#[test]
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF tensor metadata from data/models"]
+fn qwen4_required_tensor_presence_contract() {
+    use rusty_engine::qwen4exp_contract::*;
+    let dir = qwen4_dir();
+    let mut names = std::collections::BTreeSet::new();
+    for shard in [
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+    ] {
+        let p = dir.join(shard);
+        let f = parse_file(&p, 32 * 1024 * 1024).expect("parse shard");
+        for t in f.tensors.iter() {
+            names.insert(t.name.clone());
+        }
+    }
+
+    let has = |n: &str| names.contains(n);
+    for n in [
+        TN_TOKEN_EMBD,
+        TN_OUTPUT,
+        TN_PER_LAYER_TOKEN_EMBD,
+        TN_OUTPUT_HC_NORM,
+        TN_OUTPUT_HC_DOWN,
+        TN_OUTPUT_HC_UP,
+    ] {
+        eprintln!("global {n} present={}", has(n));
+        assert!(has(n), "missing {n}");
+    }
+
+    for n in [
+        tn_attn_qkv_gate(0),
+        tn_ssm_conv1d(0),
+        tn_ssm_dt_bias(0),
+        tn_ssm_a(0),
+        tn_ssm_beta_alpha(0),
+        tn_ssm_norm(0),
+        tn_ssm_out(0),
+    ] {
+        assert!(has(&n), "missing {n}");
+    }
+    for n in [
+        tn_hc_attn_norm(0),
+        tn_hc_attn_up(0),
+        tn_hc_attn_down_inject(0),
+        tn_hc_ffn_norm(0),
+        tn_hc_ffn_up(0),
+        tn_hc_ffn_down_inject(0),
+    ] {
+        assert!(has(&n), "missing {n}");
+    }
+    for n in [
+        tn_ffn_gate_inp(0),
+        tn_ffn_gate_exps(0),
+        tn_ffn_up_exps(0),
+        tn_ffn_down_exps(0),
+        tn_ffn_gate_inp_shexp(0),
+        tn_ffn_gate_shexp(0),
+        tn_ffn_up_shexp(0),
+        tn_ffn_down_shexp(0),
+    ] {
+        assert!(has(&n), "missing {n}");
+    }
+    for n in [
+        tn_attn_q(3),
+        tn_attn_k(3),
+        tn_attn_v(3),
+        tn_attn_output(3),
+        tn_attn_q_norm(3),
+        tn_attn_k_norm(3),
+    ] {
+        assert!(has(&n), "missing {n}");
+    }
+}

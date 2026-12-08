@@ -237,9 +237,12 @@ pub fn tn_ple_norm_conv(layer: usize) -> String {
 }
 
 pub const TN_TOKEN_EMBD: &str = "token_embd.weight";
-pub const TN_OUTPUT_NORM: &str = "output_norm.weight";
 pub const TN_OUTPUT: &str = "output.weight";
 pub const TN_PER_LAYER_TOKEN_EMBD: &str = "per_layer_token_embd.weight";
+// qwen4exp uses HC head mix (not plain output_norm).
+pub const TN_OUTPUT_HC_NORM: &str = "output_hc_norm.weight";
+pub const TN_OUTPUT_HC_DOWN: &str = "output_hc_down.weight";
+pub const TN_OUTPUT_HC_UP: &str = "output_hc_up.weight";
 
 #[cfg(test)]
 mod name_tests {
