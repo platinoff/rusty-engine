@@ -260,3 +260,81 @@ mod name_tests {
         assert_eq!(TN_PER_LAYER_TOKEN_EMBD, "per_layer_token_embd.weight");
     }
 }
+
+/// Required tensor names for one qwen4exp layer (streaming loader prep).
+/// Includes HC/FFN/MoE+shexp and layer-kind-specific attn tensors.
+pub fn required_layer_tensor_names(layer: usize, kind: Qwen4ExpLayerKind) -> Vec<String> {
+    let mut v = vec![
+        tn_hc_attn_norm(layer),
+        tn_hc_attn_up(layer),
+        tn_hc_attn_down_inject(layer),
+        tn_hc_ffn_norm(layer),
+        tn_hc_ffn_up(layer),
+        tn_hc_ffn_down_inject(layer),
+        tn_ffn_gate_inp(layer),
+        tn_ffn_gate_exps(layer),
+        tn_ffn_up_exps(layer),
+        tn_ffn_down_exps(layer),
+        tn_ffn_gate_inp_shexp(layer),
+        tn_ffn_gate_shexp(layer),
+        tn_ffn_up_shexp(layer),
+        tn_ffn_down_shexp(layer),
+        tn_ple_key(layer),
+        tn_ple_value(layer),
+        tn_ple_conv1d(layer),
+        tn_ple_norm_key(layer),
+        tn_ple_norm_query(layer),
+        tn_ple_norm_conv(layer),
+    ];
+    match kind {
+        Qwen4ExpLayerKind::Recurrent => {
+            v.extend([
+                tn_attn_qkv_gate(layer),
+                tn_ssm_conv1d(layer),
+                tn_ssm_dt_bias(layer),
+                tn_ssm_a(layer),
+                tn_ssm_beta_alpha(layer),
+                tn_ssm_norm(layer),
+                tn_ssm_out(layer),
+            ]);
+        }
+        Qwen4ExpLayerKind::FullAttn => {
+            v.extend([
+                tn_attn_q(layer),
+                tn_attn_k(layer),
+                tn_attn_v(layer),
+                tn_attn_output(layer),
+                tn_attn_q_norm(layer),
+                tn_attn_k_norm(layer),
+            ]);
+        }
+    }
+    v
+}
+
+pub fn required_global_tensor_names() -> Vec<String> {
+    vec![
+        TN_TOKEN_EMBD.into(),
+        TN_OUTPUT.into(),
+        TN_PER_LAYER_TOKEN_EMBD.into(),
+        TN_OUTPUT_HC_NORM.into(),
+        TN_OUTPUT_HC_DOWN.into(),
+        TN_OUTPUT_HC_UP.into(),
+    ]
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    #[test]
+    fn layer_plan_has_expected_counts() {
+        let r = required_layer_tensor_names(0, Qwen4ExpLayerKind::Recurrent);
+        let f = required_layer_tensor_names(3, Qwen4ExpLayerKind::FullAttn);
+        assert!(r.iter().any(|n| n == "blk.0.attn_qkv_gate.weight"));
+        assert!(r.iter().any(|n| n == "blk.0.ssm_out.weight"));
+        assert!(!r.iter().any(|n| n.contains("attn_q.weight")));
+        assert!(f.iter().any(|n| n == "blk.3.attn_q.weight"));
+        assert!(!f.iter().any(|n| n.contains("ssm_conv1d")));
+        assert_eq!(required_global_tensor_names().len(), 6);
+    }
+}
