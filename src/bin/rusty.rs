@@ -844,6 +844,20 @@ fn qwen4_smoke(path: &str) {
     let shexp_out = rusty_engine::kernel::matvec_q8_0(&down_w, 2048, 512, &hidden);
     println!("shexp_out_norm={}", shexp_out.iter().map(|x|x*x).sum::<f32>().sqrt());
 
+    // Routed expert 0 (Q4_K) local streaming smoke: read only 1 expert (589824 bytes) not whole 453MB
+    let expert_bytes = (512 * 2048 / 256) * 144; // Q4_K superblocks
+    let e0 = 0usize;
+    let off = e0 * expert_bytes;
+    let g0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_gate_exps(0), off, expert_bytes).unwrap();
+    let u0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_up_exps(0), off, expert_bytes).unwrap();
+    let d0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_down_exps(0), off, expert_bytes).unwrap();
+    let rg = rusty_engine::kernel::matvec_q4_k_dispatch(&g0, 512, 2048, &embd_vec);
+    let ru = rusty_engine::kernel::matvec_q4_k_dispatch(&u0, 512, 2048, &embd_vec);
+    let mut rh = vec![0.0f32; 512];
+    for i in 0..512 { let silu = rg[i] / (1.0 + (-rg[i]).exp()); rh[i] = silu * ru[i]; }
+    let rout = rusty_engine::kernel::matvec_q4_k_dispatch(&d0, 2048, 512, &rh);
+    println!("routed_e0_out_norm={}", rout.iter().map(|x|x*x).sum::<f32>().sqrt());
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
