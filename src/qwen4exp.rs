@@ -156,3 +156,83 @@ mod tests {
         assert!(gate[0] > 0.0);
     }
 }
+
+/// Mean over HC streams: input [n_embd, hc, T] contiguous by ne0, returns [n_embd, T].
+pub fn hc_mean_collapse(x: &[f32], n_embd: usize, hc: usize, t: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; n_embd * t];
+    let inv = 1.0 / hc as f32;
+    for tok in 0..t {
+        for c in 0..hc {
+            let base = tok * hc * n_embd + c * n_embd;
+            let dst = tok * n_embd;
+            for i in 0..n_embd {
+                out[dst + i] += x[base + i];
+            }
+        }
+        let dst = tok * n_embd;
+        for i in 0..n_embd {
+            out[dst + i] *= inv;
+        }
+    }
+    out
+}
+
+/// HC combine (source-grounded): w = 2*sigmoid(inject); out = residual + block_out*w broadcast over hc streams.
+/// residual [n_embd,hc,T], block_out [n_embd,T], inject [hc,T] -> [n_embd,hc,T]
+pub fn hc_combine(
+    residual: &[f32],
+    block_out: &[f32],
+    inject: &[f32],
+    n_embd: usize,
+    hc: usize,
+    t: usize,
+) -> Vec<f32> {
+    let mut out = residual.to_vec();
+    for tok in 0..t {
+        for c in 0..hc {
+            let w = 2.0 * sigmoid(inject[tok * hc + c]);
+            let src = tok * n_embd;
+            let dst = tok * hc * n_embd + c * n_embd;
+            for i in 0..n_embd {
+                out[dst + i] += block_out[src + i] * w;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod hc_tests {
+    use super::*;
+    #[test]
+    fn hc_mean_collapse_averages_streams() {
+        // n_embd=2,hc=2,t=1 => [s0,s1] where s0=[1,2], s1=[3,4] => mean [2,3]
+        let x = vec![1.0, 2.0, 3.0, 4.0];
+        let y = hc_mean_collapse(&x, 2, 2, 1);
+        assert_eq!(y, vec![2.0, 3.0]);
+    }
+    #[test]
+    fn hc_combine_zero_inject_is_plain_add() {
+        // inject very negative => sigmoid~0 => w~0
+        let residual = vec![1.0, 2.0, 3.0, 4.0]; // n_embd=2,hc=2,t=1
+        let block_out = vec![10.0, 20.0];
+        let inject = vec![-1000.0, -1000.0];
+        let y = hc_combine(&residual, &block_out, &inject, 2, 2, 1);
+        assert!((y[0] - 1.0).abs() < 1e-3);
+        assert!((y[1] - 2.0).abs() < 1e-3);
+        assert!((y[2] - 3.0).abs() < 1e-3);
+        assert!((y[3] - 4.0).abs() < 1e-3);
+    }
+    #[test]
+    fn hc_combine_positive_inject_adds_scaled_block() {
+        // inject 0 => sigmoid 0.5 => w=1.0
+        let residual = vec![0.0, 0.0, 0.0, 0.0];
+        let block_out = vec![1.0, 2.0];
+        let inject = vec![0.0, 0.0];
+        let y = hc_combine(&residual, &block_out, &inject, 2, 2, 1);
+        assert!((y[0] - 1.0).abs() < 1e-6);
+        assert!((y[1] - 2.0).abs() < 1e-6);
+        assert!((y[2] - 1.0).abs() < 1e-6);
+        assert!((y[3] - 2.0).abs() < 1e-6);
+    }
+}
