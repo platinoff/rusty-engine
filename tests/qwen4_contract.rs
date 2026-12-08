@@ -997,3 +997,33 @@ fn qwen4_routed_expert_inventory() {
         "routed experts must be Q4_K only"
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF metadata from data/models"]
+fn qwen4_metadata_keys_for_block_dims() {
+    // Metadata-only. No MTP. No 20GB weight load.
+    let dir = qwen4_dir();
+    let shard1 = dir.join("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf");
+    let f1 = parse_file(&shard1, 32 * 1024 * 1024).expect("parse shard1");
+    let mut items = f1.metadata.clone();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (k, v) in &items {
+        let lk = k.to_ascii_lowercase();
+        let is_qwen4 = lk.contains("qwen4");
+        let is_arch = lk.contains("expert")
+            || lk.contains("ssm")
+            || lk.contains("linear")
+            || lk.contains("head")
+            || lk.contains("rope")
+            || lk.contains("layer")
+            || lk.contains("context")
+            || lk.contains("embedding");
+        let is_token = (lk.contains("token") || lk.contains("vocab"))
+            && !lk.contains("tokens")
+            && !lk.contains("merges")
+            && !lk.contains("scores");
+        if is_qwen4 || is_arch || is_token {
+            eprintln!("META {} = {:?}", k, v);
+        }
+    }
+}
