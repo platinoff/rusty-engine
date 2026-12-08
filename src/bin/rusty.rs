@@ -29,6 +29,7 @@ fn main() {
             println!("  config <file>             read model hyperparameters (PH-305c)");
             println!("  validate <file>           check tensor names/dims vs config (PH-305e)");
             println!("  qwen4-plan <file>         qwen4exp per-layer tensor plan (metadata-only)");
+            println!("  qwen4-layer <file> <N>    qwen4exp layer tensor metadata (streaming prep)");
             println!("  tokenize -m <f> -p <txt>  BPE token ids, no weights      (PH-1305)");
             println!("  run -m <model> -p <text>  BPE text generation        (PH-306b)");
             println!("  run|serve --vision-prefix <f32> [--vision-at N]  inject GSV Q4 vision vectors after N prompt tokens (PH-1204)");
@@ -220,6 +221,13 @@ fn main() {
             Some(path) => qwen4_plan(&path),
             None => {
                 eprintln!("usage: rusty qwen4-plan <model.gguf>");
+                std::process::exit(2);
+            }
+        },
+        Some("qwen4-layer") => match (args.next(), args.next()) {
+            (Some(path), Some(layer)) => qwen4_layer(&path, &layer),
+            _ => {
+                eprintln!("usage: rusty qwen4-layer <model.gguf> <layer>");
                 std::process::exit(2);
             }
         },
@@ -671,6 +679,40 @@ fn config(path: &str) {
 }
 
 /// Check that every tensor the forward loop needs is present with the right dims (PH-305e).
+fn qwen4_layer(path: &str, layer_s: &str) {
+    use rusty_engine::qwen4exp_contract::{layer_kind, required_global_tensor_names, required_layer_tensor_names};
+    let layer: usize = layer_s.parse().unwrap_or_else(|_| {
+        eprintln!("rusty qwen4-layer: bad layer '{layer_s}'");
+        std::process::exit(2);
+    });
+    let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
+        Ok(f) => f,
+        Err(e) => { eprintln!("rusty qwen4-layer {path}: {e}"); std::process::exit(1); }
+    };
+    let cfg = match rusty_engine::model::ModelConfig::from_file(&f) {
+        Ok(c) => c,
+        Err(e) => { eprintln!("rusty qwen4-layer {path}: {e}"); std::process::exit(1); }
+    };
+    if !cfg.is_qwen4exp() { eprintln!("not qwen4exp: {}", cfg.arch); std::process::exit(2); }
+    let kind = layer_kind(layer);
+    println!("layer={layer} kind={:?}", kind);
+    let mut total: u64 = 0;
+    let mut show = required_global_tensor_names();
+    show.extend(required_layer_tensor_names(layer, kind));
+    for name in show {
+        if let Some(t) = f.tensors.iter().find(|t| t.name == name) {
+            let nbytes = t.nbytes().unwrap_or(0) as u64;
+            total += nbytes;
+            println!("{}\ttype={:?}\tdims={:?}\tbytes={}", t.name, t.ggml_type, t.dims, nbytes);
+        } else if name.contains(".ple_") {
+            // optional
+        } else {
+            println!("{}\tMISSING", name);
+        }
+    }
+    println!("layer_bytes_total={total}");
+}
+
 fn qwen4_plan(path: &str) {
     use rusty_engine::qwen4exp_contract::{layer_kind, required_global_tensor_names, required_layer_tensor_names, BLOCK_COUNT};
     let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
