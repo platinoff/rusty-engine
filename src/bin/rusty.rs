@@ -709,13 +709,49 @@ fn qwen4_smoke(path: &str) {
     println!("ssm_a[0..4]={:?}", &a[..4.min(a.len())]);
     println!("ssm_dt_bias[0..4]={:?}", &dt[..4.min(dt.len())]);
     println!("ssm_norm[0..4]={:?}", &norm[..4.min(norm.len())]);
-    // synthetic beta/gate using real a/dt
     let beta_raw = vec![0.0f32; a.len()];
     let alpha = vec![0.0f32; a.len()];
     let (beta, gate) = rusty_engine::qwen4exp::compute_beta_gate(&beta_raw, &alpha, &dt, &a);
     println!("beta[0..4]={:?}", &beta[..4.min(beta.len())]);
     println!("gate[0..4]={:?}", &gate[..4.min(gate.len())]);
+
+    // Real-weight single-token embedding read (Q8_0 row slice, no full 540MB load)
+    let emb = f.tensors.iter().find(|t| t.name == TN_TOKEN_EMBD).unwrap();
+    let n_embd = emb.dims[0];
+    let row_bytes = (n_embd / 32) * 34; // Q8_0 block
+    let row0 = rusty_engine::gguf::read_tensor_bytes_split_range(
+        std::path::Path::new(path), &f, TN_TOKEN_EMBD, 0, row_bytes,
+    ).unwrap();
+    // dequant Q8_0 row to f32
+    let mut v = vec![0.0f32; n_embd];
+    for (bi, blk) in row0.chunks_exact(34).enumerate() {
+        let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+        for j in 0..32 { v[bi*32+j] = (blk[2+j] as i8 as f32) * d; }
+    }
+    let norm2 = v.iter().map(|x| x*x).sum::<f32>().sqrt();
+    println!("token0_embd_norm={norm2} first4={:?}", &v[..4]);
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
+}
+
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits >> 15) & 1) as u32;
+    let exp = ((bits >> 10) & 0x1f) as u32;
+    let frac = (bits & 0x3ff) as u32;
+    if exp == 0 {
+        if frac == 0 { return f32::from_bits(sign << 31); }
+        let mut e = 127 - 15 + 1;
+        let mut f = frac;
+        while (f & 0x400) == 0 { f <<= 1; e -= 1; }
+        f &= 0x3ff;
+        return f32::from_bits((sign << 31) | (e << 23) | (f << 13));
+    }
+    if exp == 31 {
+        let v = if frac == 0 { 0x7f800000u32 } else { 0x7fc00000u32 };
+        return f32::from_bits((sign << 31) | v);
+    }
+    let e = exp + (127 - 15);
+    f32::from_bits((sign << 31) | (e << 23) | (frac << 13))
 }
 
 fn qwen4_read(path: &str, name: &str) {

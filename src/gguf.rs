@@ -492,12 +492,41 @@ pub fn read_tensor_bytes(path: &Path, header: &GgufFile, tensor_name: &str) -> i
 
 /// Read tensor bytes from a split GGUF set. Finds the shard that actually owns the tensor.
 pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<Vec<u8>> {
+    let (p, part) = find_split_tensor_part(path, header, tensor_name)?;
+    read_tensor_bytes(&p, &part, tensor_name)
+}
+
+/// Read a byte range within a tensor from split GGUF set.
+pub fn read_tensor_bytes_split_range(
+    path: &Path,
+    header: &GgufFile,
+    tensor_name: &str,
+    rel_off: usize,
+    len: usize,
+) -> io::Result<Vec<u8>> {
+    let (p, part) = find_split_tensor_part(path, header, tensor_name)?;
+    let (start, end) = part.tensor_data_range(tensor_name).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, format!("tensor {tensor_name} not found"))
+    })?;
+    let abs = start + rel_off;
+    let abs_end = abs + len;
+    if abs_end > end {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "range beyond tensor"));
+    }
+    let mut file = File::open(p)?;
+    file.seek(SeekFrom::Start(abs as u64))?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn find_split_tensor_part(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<(std::path::PathBuf, GgufFile)> {
     let split_count = gguf_usize(header, "split.count").unwrap_or(1);
     if split_count <= 1 {
-        return read_tensor_bytes(path, header, tensor_name);
+        return Ok((path.to_path_buf(), header.clone()));
     }
     let Some(sibling) = split_sibling_path(path, split_count) else {
-        return read_tensor_bytes(path, header, tensor_name);
+        return Ok((path.to_path_buf(), header.clone()));
     };
     for part_no in 1..=split_count {
         let p = sibling(part_no);
@@ -506,13 +535,10 @@ pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str
             Err(_) => continue,
         };
         if part.tensors.iter().any(|t| t.name == tensor_name) {
-            return read_tensor_bytes(&p, &part, tensor_name);
+            return Ok((p, part));
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("tensor {tensor_name} not found in split shards"),
-    ))
+    Err(io::Error::new(io::ErrorKind::NotFound, format!("tensor {tensor_name} not found in split shards")))
 }
 
 // ───────────────────────── GGUF writer (GASV-C1) ─────────────────────────
