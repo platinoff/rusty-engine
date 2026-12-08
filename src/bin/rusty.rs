@@ -744,6 +744,23 @@ fn qwen4_smoke(path: &str) {
     println!("qkv_gate_out_norm={}", qkv_out.iter().map(|x| x*x).sum::<f32>().sqrt());
     println!("q_norm={qn} k_norm={kn} v_norm={vn} z_norm={zn}");
 
+    // SSM conv1d (F32 [4,8192]) over qkv_mixed, 1 token (history zeros)
+    let conv = read_f32(&tn_ssm_conv1d(0)); // [kernel=4, channels=8192] contiguous by ne0
+    let channels = 8192usize;
+    let ksize = 4usize;
+    let mut conv_silu = vec![0.0f32; channels];
+    for ch in 0..channels {
+        let mut acc = 0.0f32;
+        for kpos in 0..ksize {
+            let w = conv[kpos + ch * ksize];
+            let inp = if kpos == ksize - 1 { qkv_mixed[ch] } else { 0.0f32 }; // 1-token, zero history
+            acc += w * inp;
+        }
+        conv_silu[ch] = acc / (1.0 + (-acc).exp()); // SiLU
+    }
+    let cn = conv_silu.iter().map(|x| x*x).sum::<f32>().sqrt();
+    println!("conv_silu_norm={cn} (1-token zero-history approx)");
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
