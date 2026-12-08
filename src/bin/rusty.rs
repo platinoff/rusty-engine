@@ -760,6 +760,11 @@ fn qwen4_smoke(path: &str) {
     }
     let cn = conv_silu.iter().map(|x| x*x).sum::<f32>().sqrt();
     println!("conv_silu_norm={cn} (1-token zero-history approx)");
+    // split conv output into q/k/v and GDN L2 norm q,k
+    let (cq, ck, cv) = rusty_engine::qwen4exp::split_qkv(&conv_silu, 2048, 2048, 4096, 1);
+    let cq_n = rusty_engine::qwen4exp::gdn_l2_norm(&cq, 1e-6);
+    let ck_n = rusty_engine::qwen4exp::gdn_l2_norm(&ck, 1e-6);
+    println!("conv_q_norm={} conv_k_norm={} conv_v_norm={}", cq_n.iter().map(|x|x*x).sum::<f32>().sqrt(), ck_n.iter().map(|x|x*x).sum::<f32>().sqrt(), cv.iter().map(|x|x*x).sum::<f32>().sqrt());
 
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
