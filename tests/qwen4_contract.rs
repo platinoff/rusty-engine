@@ -946,3 +946,54 @@ fn qwen4_embed_output_structural_sanity() {
         }
     }
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF metadata from data/models"]
+fn qwen4_routed_expert_inventory() {
+    // Metadata-only inventory. No MTP. No 20GB weight load.
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f2 = parse_file(&shard2, 1024 * 1024).expect("parse shard2");
+    let f3 = parse_file(&shard3, 1024 * 1024).expect("parse shard3");
+    let tensors: Vec<_> = f2.tensors.iter().chain(f3.tensors.iter()).collect();
+    let mut layers = std::collections::BTreeSet::new();
+    let mut routed = 0usize;
+    let mut shexp = 0usize;
+    let mut non_q4k_routed = Vec::new();
+    for t in &tensors {
+        let n = &t.name;
+        if n.contains("ffn_gate_exps.weight")
+            || n.contains("ffn_up_exps.weight")
+            || n.contains("ffn_down_exps.weight")
+        {
+            routed += 1;
+            if t.ggml_type != 12 {
+                non_q4k_routed.push(format!("{} type={}", n, t.ggml_type));
+            }
+            if let Some(rest) = n.strip_prefix("blk.") {
+                if let Some(num) = rest.split('.').next() {
+                    if let Ok(v) = num.parse::<usize>() {
+                        layers.insert(v);
+                    }
+                }
+            }
+        }
+        if n.contains("ffn_gate_shexp.weight")
+            || n.contains("ffn_up_shexp.weight")
+            || n.contains("ffn_down_shexp.weight")
+        {
+            shexp += 1;
+        }
+    }
+    eprintln!(
+        "ROUTED_EXPERT_TENSORS={routed} SHEXP_TENSORS={shexp} LAYERS={}",
+        layers.len()
+    );
+    eprintln!("LAYERS_PRESENT={:?}", layers);
+    eprintln!("NON_Q4K_ROUTED={:?}", non_q4k_routed);
+    assert!(
+        non_q4k_routed.is_empty(),
+        "routed experts must be Q4_K only"
+    );
+}
