@@ -766,6 +766,33 @@ fn qwen4_smoke(path: &str) {
     let ck_n = rusty_engine::qwen4exp::gdn_l2_norm(&ck, 1e-6);
     println!("conv_q_norm={} conv_k_norm={} conv_v_norm={}", cq_n.iter().map(|x|x*x).sum::<f32>().sqrt(), ck_n.iter().map(|x|x*x).sum::<f32>().sqrt(), cv.iter().map(|x|x*x).sum::<f32>().sqrt());
 
+    // Real beta/alpha from beta_alpha (BF16 [2048,64]) * token0 embd
+    let ba_bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &tn_ssm_beta_alpha(0)).unwrap();
+    let embd_vec = {
+        let mut vv = vec![0.0f32; n_embd];
+        for (bi, blk) in row0.chunks_exact(34).enumerate() {
+            let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+            for j in 0..32 { vv[bi*32+j] = (blk[2+j] as i8 as f32) * d; }
+        }
+        vv
+    };
+    let mut ba_out = vec![0.0f32; 64];
+    for row in 0..64 {
+        let mut acc = 0.0f32;
+        for col in 0..2048 {
+            let idx = (row * 2048 + col) * 2;
+            let bits = u16::from_le_bytes([ba_bytes[idx], ba_bytes[idx+1]]) as u32;
+            let w = f32::from_bits(bits << 16); // BF16
+            acc += w * embd_vec[col];
+        }
+        ba_out[row] = acc;
+    }
+    let beta_raw = ba_out[..32].to_vec();
+    let alpha = ba_out[32..].to_vec();
+    let (beta_v, gate_v) = rusty_engine::qwen4exp::compute_beta_gate(&beta_raw, &alpha, &dt, &a);
+    println!("beta_real[0..4]={:?}", &beta_v[..4]);
+    println!("gate_real[0..4]={:?}", &gate_v[..4]);
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
