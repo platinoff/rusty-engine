@@ -801,6 +801,26 @@ fn qwen4_smoke(path: &str) {
     let gdn_norm = gdn_out.iter().map(|x|x*x).sum::<f32>().sqrt();
     println!("gdn_out_norm={gdn_norm} first4={:?}", &gdn_out[..4]);
 
+    // gated RMSNorm(output, ssm_norm[128], z[4096]) per head_v_dim group
+    let ssm_norm_w = read_f32(&tn_ssm_norm(0));
+    let mut gated = vec![0.0f32; 4096];
+    for h in 0..32 {
+        let off = h * 128;
+        let mut ss = 0.0f32;
+        for i in 0..128 { let x = gdn_out[off+i]; ss += x*x; }
+        let inv = 1.0 / ((ss / 128.0) + 1e-6f32).sqrt();
+        for i in 0..128 {
+            let zn = 1.0 / (1.0 + (-z[off+i]).exp()); // sigmoid(z)
+            gated[off+i] = gdn_out[off+i] * inv * ssm_norm_w[i] * zn;
+        }
+    }
+    println!("gated_norm={}", gated.iter().map(|x|x*x).sum::<f32>().sqrt());
+
+    // ssm_out projection Q8_0 [4096,2048]
+    let ssm_out_bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &tn_ssm_out(0)).unwrap();
+    let attn_linear = rusty_engine::kernel::matvec_q8_0(&ssm_out_bytes, 2048, 4096, &gated);
+    println!("attn_linear_norm={}", attn_linear.iter().map(|x|x*x).sum::<f32>().sqrt());
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
