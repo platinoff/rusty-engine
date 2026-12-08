@@ -490,12 +490,8 @@ pub fn read_tensor_bytes(path: &Path, header: &GgufFile, tensor_name: &str) -> i
     Ok(buf)
 }
 
-/// Read tensor bytes from a split GGUF set. Tries each shard (skipping shard1 header-only misses).
+/// Read tensor bytes from a split GGUF set. Finds the shard that actually owns the tensor.
 pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<Vec<u8>> {
-    // fast path: try given path
-    if let Ok(v) = read_tensor_bytes(path, header, tensor_name) {
-        return Ok(v);
-    }
     let split_count = gguf_usize(header, "split.count").unwrap_or(1);
     if split_count <= 1 {
         return read_tensor_bytes(path, header, tensor_name);
@@ -505,8 +501,12 @@ pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str
     };
     for part_no in 1..=split_count {
         let p = sibling(part_no);
-        if let Ok(v) = read_tensor_bytes(&p, header, tensor_name) {
-            return Ok(v);
+        let part = match parse_file(&p, 32 * 1024 * 1024) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if part.tensors.iter().any(|t| t.name == tensor_name) {
+            return read_tensor_bytes(&p, &part, tensor_name);
         }
     }
     Err(io::Error::new(

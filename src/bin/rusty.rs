@@ -238,6 +238,13 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("qwen4-smoke") => match args.next() {
+            Some(path) => qwen4_smoke(&path),
+            None => {
+                eprintln!("usage: rusty qwen4-smoke <model.gguf>");
+                std::process::exit(2);
+            }
+        },
         Some("tokenize") => tokenize_cmd(args),
         Some("run") => run(args),
         Some("audit") => audit_cmd(args),
@@ -686,6 +693,31 @@ fn config(path: &str) {
 }
 
 /// Check that every tensor the forward loop needs is present with the right dims (PH-305e).
+fn qwen4_smoke(path: &str) {
+    use rusty_engine::qwen4exp_contract::*;
+    let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
+        Ok(f) => f,
+        Err(e) => { eprintln!("qwen4-smoke: {e}"); std::process::exit(1); }
+    };
+    let read_f32 = |name: &str| -> Vec<f32> {
+        let bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap();
+        bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0],b[1],b[2],b[3]])).collect()
+    };
+    let a = read_f32(&tn_ssm_a(0));
+    let dt = read_f32(&tn_ssm_dt_bias(0));
+    let norm = read_f32(&tn_ssm_norm(0));
+    println!("ssm_a[0..4]={:?}", &a[..4.min(a.len())]);
+    println!("ssm_dt_bias[0..4]={:?}", &dt[..4.min(dt.len())]);
+    println!("ssm_norm[0..4]={:?}", &norm[..4.min(norm.len())]);
+    // synthetic beta/gate using real a/dt
+    let beta_raw = vec![0.0f32; a.len()];
+    let alpha = vec![0.0f32; a.len()];
+    let (beta, gate) = rusty_engine::qwen4exp::compute_beta_gate(&beta_raw, &alpha, &dt, &a);
+    println!("beta[0..4]={:?}", &beta[..4.min(beta.len())]);
+    println!("gate[0..4]={:?}", &gate[..4.min(gate.len())]);
+    println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
+}
+
 fn qwen4_read(path: &str, name: &str) {
     let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
         Ok(f) => f,
