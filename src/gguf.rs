@@ -405,6 +405,69 @@ pub fn parse_file(path: &Path, window: usize) -> io::Result<GgufFile> {
     parse(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// Read a GGUF header, merging split GGUF siblings (`*-00001-of-0000N.gguf`).
+///
+/// Only headers are read; tensor payloads are untouched. `rusty inspect` can inspect each
+/// split part independently, but validation needs the union of `split.tensors.count`.
+/// The first part must be passed; `split.no == 0`. `split.tensors.count`, when present,
+/// is checked by callers against `n_tensors`.
+pub fn parse_file_split(path: &Path, window: usize) -> io::Result<GgufFile> {
+    let mut first = parse_file(path, window)?;
+    let split_count = gguf_usize(&first, "split.count").unwrap_or(1);
+    if split_count <= 1 {
+        return Ok(first);
+    }
+    let split_no = gguf_usize(&first, "split.no").unwrap_or(0);
+    if split_no != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "split GGUF part {} must be opened from part 1",
+                split_no + 1
+            ),
+        ));
+    }
+    let sibling = split_sibling_path(path, split_count).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "split GGUF filename is not *-00001-of-0000N.gguf".to_string(),
+        )
+    })?;
+    for part_no in 1..split_count {
+        let part_path = sibling(part_no + 1);
+        let part = parse_file(&part_path, window)?;
+        first.n_tensors += part.n_tensors;
+        first.tensors.extend(part.tensors);
+    }
+    Ok(first)
+}
+
+fn gguf_usize(file: &GgufFile, key: &str) -> Option<usize> {
+    match file.get(key)? {
+        Value::U8(v) => Some(*v as usize),
+        Value::U16(v) => Some(*v as usize),
+        Value::U32(v) => Some(*v as usize),
+        Value::U64(v) => usize::try_from(*v).ok(),
+        Value::I32(v) => usize::try_from(*v).ok(),
+        Value::I64(v) => usize::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn split_sibling_path(
+    path: &Path,
+    split_count: usize,
+) -> Option<impl Fn(usize) -> std::path::PathBuf> {
+    let file_name = path.file_name()?.to_str()?.to_string();
+    let stem = file_name.strip_suffix(".gguf")?.to_string();
+    let first_marker = format!("-{:05}-of-{:05}", 1, split_count);
+    let prefix = stem.strip_suffix(&first_marker)?.to_string();
+    let parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    Some(move |part_no: usize| {
+        parent.join(format!("{prefix}-{part_no:05}-of-{split_count:05}.gguf"))
+    })
+}
+
 /// Read-only: extract raw tensor bytes from a GGUF file by header range.
 pub fn read_tensor_bytes(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<Vec<u8>> {
     let (start, end) = header.tensor_data_range(tensor_name).ok_or_else(|| {
@@ -425,6 +488,31 @@ pub fn read_tensor_bytes(path: &Path, header: &GgufFile, tensor_name: &str) -> i
     let mut buf = vec![0u8; end - start];
     file.read_exact(&mut buf)?;
     Ok(buf)
+}
+
+/// Read tensor bytes from a split GGUF set. Tries each shard (skipping shard1 header-only misses).
+pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<Vec<u8>> {
+    // fast path: try given path
+    if let Ok(v) = read_tensor_bytes(path, header, tensor_name) {
+        return Ok(v);
+    }
+    let split_count = gguf_usize(header, "split.count").unwrap_or(1);
+    if split_count <= 1 {
+        return read_tensor_bytes(path, header, tensor_name);
+    }
+    let Some(sibling) = split_sibling_path(path, split_count) else {
+        return read_tensor_bytes(path, header, tensor_name);
+    };
+    for part_no in 1..=split_count {
+        let p = sibling(part_no);
+        if let Ok(v) = read_tensor_bytes(&p, header, tensor_name) {
+            return Ok(v);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("tensor {tensor_name} not found in split shards"),
+    ))
 }
 
 // ───────────────────────── GGUF writer (GASV-C1) ─────────────────────────

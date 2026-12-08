@@ -231,6 +231,13 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("qwen4-read") => match (args.next(), args.next()) {
+            (Some(path), Some(name)) => qwen4_read(&path, &name),
+            _ => {
+                eprintln!("usage: rusty qwen4-read <model.gguf> <tensor>");
+                std::process::exit(2);
+            }
+        },
         Some("tokenize") => tokenize_cmd(args),
         Some("run") => run(args),
         Some("audit") => audit_cmd(args),
@@ -679,6 +686,20 @@ fn config(path: &str) {
 }
 
 /// Check that every tensor the forward loop needs is present with the right dims (PH-305e).
+fn qwen4_read(path: &str, name: &str) {
+    let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
+        Ok(f) => f,
+        Err(e) => { eprintln!("rusty qwen4-read {path}: {e}"); std::process::exit(1); }
+    };
+    match rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name) {
+        Ok(bytes) => {
+            let t = f.tensors.iter().find(|t| t.name == name).unwrap();
+            println!("{} type={:?} dims={:?} bytes={}", name, t.ggml_type, t.dims, bytes.len());
+        }
+        Err(e) => { eprintln!("rusty qwen4-read {name}: {e}"); std::process::exit(1); }
+    }
+}
+
 fn qwen4_layer(path: &str, layer_s: &str) {
     use rusty_engine::qwen4exp_contract::{layer_kind, required_global_tensor_names, required_layer_tensor_names};
     let layer: usize = layer_s.parse().unwrap_or_else(|_| {
