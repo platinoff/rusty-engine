@@ -287,3 +287,42 @@ pub fn gated_delta_net_1tok(
     }
     (out, st)
 }
+
+/// Minimal 1-token HC mix (no fused op). Returns (mixed[n_embd], inject[hc]).
+/// x: residual [n_embd*hc], norm_w [n_embd*hc], down_inject_w: Q8_0 bytes [260 rows x 8192], up_w: Q8_0 bytes [256 rows x 8192].
+pub fn hc_mix_1tok(
+    x: &[f32], norm_w: &[f32], down_inject_q8: &[u8], up_q8: &[u8],
+    n_embd: usize, hc: usize, hc_lr: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let hc_dim = n_embd * hc;
+    // grouped RMSNorm: reshape to [n_embd,hc], rms over n_embd per stream then scale by gamma [n_embd,hc]
+    let mut xn = vec![0.0f32; hc_dim];
+    for c in 0..hc {
+        let mut ss = 0.0f32;
+        for i in 0..n_embd { let v = x[c*n_embd+i]; ss += v*v; }
+        let inv = 1.0 / ((ss / n_embd as f32) + 1e-6).sqrt();
+        for i in 0..n_embd {
+            let idx = c*n_embd+i;
+            xn[idx] = x[idx] * inv * norm_w[idx];
+        }
+    }
+    // down_inject: 260 x 8192
+    let di = crate::kernel::matvec_q8_0(down_inject_q8, hc_lr + hc, hc_dim, &xn);
+    let mut lo = di[..hc_lr].to_vec();
+    let mut inject = di[hc_lr..].to_vec();
+    let inv_hc = 1.0 / hc as f32;
+    for v in lo.iter_mut() { *v *= inv_hc; }
+    for v in inject.iter_mut() { *v *= inv_hc; }
+    // silu
+    for v in lo.iter_mut() { *v = *v / (1.0 + (-*v).exp()); }
+    // up: 256 x 8192? wait up is [256,8192] => 256 rows, 8192 in -> out 256? but we need gate [hc_dim]=8192.
+    // Actually up takes lo[hc_lr] and outputs hc_dim.
+    let gate = crate::kernel::matvec_q8_0(up_q8, hc_dim, hc_lr, &lo);
+    // gated = xn * sigmoid(gate), then mean over hc
+    let mut gated = vec![0.0f32; hc_dim];
+    for i in 0..hc_dim { gated[i] = xn[i] * (1.0/(1.0+(-gate[i]).exp())); }
+    let mut mixed = vec![0.0f32; n_embd];
+    for c in 0..hc { for i in 0..n_embd { mixed[i] += gated[c*n_embd+i]; } }
+    for v in mixed.iter_mut() { *v *= inv_hc; }
+    (mixed, inject)
+}
