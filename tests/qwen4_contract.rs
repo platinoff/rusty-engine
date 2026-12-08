@@ -856,7 +856,6 @@ fn qwen4_moe_expert_dtype_evidence() {
     }
 }
 
-
 #[test]
 #[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
 fn qwen4_qkv_gate_conv_structural_sanity() {
@@ -901,10 +900,49 @@ fn qwen4_qkv_gate_conv_structural_sanity() {
         .iter()
         .find(|t| t.name == "blk.0.ssm_beta_alpha.weight")
         .expect("beta_alpha");
-    eprintln!("SSM_A ggml_type={} dtype={:?} dims={:?}", a.ggml_type, a.dtype, a.dims);
-    eprintln!("SSM_DT_BIAS ggml_type={} dtype={:?} dims={:?}", dt.ggml_type, dt.dtype, dt.dims);
-    eprintln!("SSM_BETA_ALPHA ggml_type={} dtype={:?} dims={:?}", ba.ggml_type, ba.dtype, ba.dims);
+    eprintln!(
+        "SSM_A ggml_type={} dtype={:?} dims={:?}",
+        a.ggml_type, a.dtype, a.dims
+    );
+    eprintln!(
+        "SSM_DT_BIAS ggml_type={} dtype={:?} dims={:?}",
+        dt.ggml_type, dt.dtype, dt.dims
+    );
+    eprintln!(
+        "SSM_BETA_ALPHA ggml_type={} dtype={:?} dims={:?}",
+        ba.ggml_type, ba.dtype, ba.dims
+    );
     assert_eq!(a.dims, vec![32usize]);
     assert_eq!(dt.dims, vec![32usize]);
     assert_eq!(ba.dims, vec![2048usize, 64usize]);
+}
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_embed_output_structural_sanity() {
+    // Structural/non-oracle only. No MTP.
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f2 = parse_file(&shard2, 1024 * 1024).expect("parse shard2");
+    let f3 = parse_file(&shard3, 1024 * 1024).expect("parse shard3");
+    let tensors: Vec<_> = f2.tensors.iter().chain(f3.tensors.iter()).collect();
+    for name in [
+        "token_embd.weight",
+        "per_layer_token_embd.weight",
+        "output.weight",
+        "output_norm.weight",
+        "output_hc_norm.weight",
+        "output_hc_down.weight",
+        "output_hc_up.weight",
+    ] {
+        if let Some(t) = tensors.iter().find(|t| t.name == name) {
+            eprintln!(
+                "DTYPE {} ggml_type={} dtype={:?} dims={:?}",
+                name, t.ggml_type, t.dtype, t.dims
+            );
+        } else {
+            eprintln!("MISSING {}", name);
+        }
+    }
 }
