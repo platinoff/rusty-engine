@@ -821,6 +821,14 @@ fn qwen4_smoke(path: &str) {
     let attn_linear = rusty_engine::kernel::matvec_q8_0(&ssm_out_bytes, 2048, 4096, &gated);
     println!("attn_linear_norm={}", attn_linear.iter().map(|x|x*x).sum::<f32>().sqrt());
 
+    // HC residual init: hc copies of token embedding
+    let mut residual = vec![0.0f32; 2048 * 4];
+    for c in 0..4 { residual[c*2048..(c+1)*2048].copy_from_slice(&embd_vec); }
+    // HC combine smoke with zero inject (identity-ish residual add)
+    let inject0 = vec![0.0f32; 4];
+    let combined = rusty_engine::qwen4exp::hc_combine(&residual, &attn_linear, &inject0, 2048, 4, 1);
+    println!("hc_combine_norm={}", combined.iter().map(|x|x*x).sum::<f32>().sqrt());
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
