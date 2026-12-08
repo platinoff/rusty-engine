@@ -826,3 +826,32 @@ fn qwen4_ssm_norm_real_weight_sanity() {
         y[127]
     );
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_moe_expert_dtype_evidence() {
+    let dir = qwen4_dir();
+    let shard2 = dir.join("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f2 = parse_file(&shard2, 64 * 1024).expect("parse shard2");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let tensors: Vec<_> = f2.tensors.iter().chain(f3.tensors.iter()).collect();
+    for name in [
+        "blk.0.ffn_gate_exps.weight",
+        "blk.0.ffn_up_exps.weight",
+        "blk.0.ffn_down_exps.weight",
+        "blk.0.ffn_gate_shexp.weight",
+        "blk.0.ffn_up_shexp.weight",
+        "blk.0.ffn_down_shexp.weight",
+        "blk.0.ffn_gate_inp.weight",
+    ] {
+        let t = tensors
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        eprintln!(
+            "DTYPE {} ggml_type={} dtype={:?} dims={:?}",
+            name, t.ggml_type, t.dtype, t.dims
+        );
+    }
+}
