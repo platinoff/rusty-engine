@@ -77,6 +77,7 @@ pub mod runner35;
 pub mod serve;
 pub mod slot;
 pub mod statecache;
+pub mod steering;
 pub mod textgen;
 pub mod tokenizer;
 pub mod vit;
