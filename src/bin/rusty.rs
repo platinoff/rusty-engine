@@ -731,6 +731,19 @@ fn qwen4_smoke(path: &str) {
     let norm2 = v.iter().map(|x| x*x).sum::<f32>().sqrt();
     println!("token0_embd_norm={norm2} first4={:?}", &v[..4]);
 
+    // Real matvec: qkv_gate (Q8_0 [2048,12288]) * token0_embd -> 12288
+    let qkv_name = tn_attn_qkv_gate(0);
+    let qkv_bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &qkv_name).unwrap();
+    let qkv_out = rusty_engine::kernel::matvec_q8_0(&qkv_bytes, 12288, 2048, &v);
+    let (qkv_mixed, z) = rusty_engine::qwen4exp::split_qkvz(&qkv_out, 8192, 4096, 1);
+    let (q,k,vv) = rusty_engine::qwen4exp::split_qkv(&qkv_mixed, 2048, 2048, 4096, 1);
+    let qn = q.iter().map(|x| x*x).sum::<f32>().sqrt();
+    let kn = k.iter().map(|x| x*x).sum::<f32>().sqrt();
+    let vn = vv.iter().map(|x| x*x).sum::<f32>().sqrt();
+    let zn = z.iter().map(|x| x*x).sum::<f32>().sqrt();
+    println!("qkv_gate_out_norm={}", qkv_out.iter().map(|x| x*x).sum::<f32>().sqrt());
+    println!("q_norm={qn} k_norm={kn} v_norm={vn} z_norm={zn}");
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
