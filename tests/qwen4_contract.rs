@@ -1085,3 +1085,72 @@ fn qwen4_qkv_gate_dim_arithmetic() {
     assert_eq!(conv.dims[1] as u32, inner * 2);
     assert_eq!(ba.dims[1] as u32, dt_rank * 2);
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF metadata from data/models"]
+fn qwen4_qkv_gate_split_contract_source_grounded() {
+    // Source-grounded (no runtime oracle): vendored llama.cpp b12969 (74e7f446)
+    // src/models/qwen4exp.cpp build_qkvz + build_layer_attn_linear.
+    // qkvz = mm(wqkv_z, x) -> [qkv_mixed | z]
+    //   n_z   = ssm_d_state * ssm_dt_rank        (= 4096)
+    //   n_qkv = out - n_z                         (= 8192)
+    // qkv_mixed conv(SiLU) then split into q,k,v:
+    //   q = head_k_dim * num_k_heads  (= 2048)
+    //   k = head_k_dim * num_k_heads  (= 2048)
+    //   v = head_v_dim * num_v_heads  (= 4096)
+    // conv_channels = q+k+v = 2*state*groups + state*dt_rank = 8192
+    // beta_alpha = mm(ssm_beta_alpha_cat, x) -> [beta | alpha], each dt_rank rows.
+    // No MTP. No semantic claim beyond llama.cpp source mapping.
+    let dir = qwen4_dir();
+    let shard1 = dir.join("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf");
+    let f1 = parse_file(&shard1, 32 * 1024 * 1024).expect("parse shard1");
+    let get_u32 = |name: &str| -> u32 {
+        for (k, v) in &f1.metadata {
+            if k == name {
+                if let rusty_engine::gguf::Value::U32(x) = v {
+                    return *x;
+                }
+                if let rusty_engine::gguf::Value::I32(x) = v {
+                    return *x as u32;
+                }
+            }
+        }
+        panic!("missing meta {name}");
+    };
+    let inner = get_u32("qwen4exp.ssm.inner_size");
+    let state = get_u32("qwen4exp.ssm.state_size"); // head_k_dim == head_v_dim
+    let groups = get_u32("qwen4exp.ssm.group_count"); // num_k_heads
+    let dt_rank = get_u32("qwen4exp.ssm.time_step_rank"); // num_v_heads
+
+    let head_k_dim = state;
+    let head_v_dim = state;
+    let num_k_heads = groups;
+    let num_v_heads = dt_rank;
+
+    let n_z = state * dt_rank;
+    let n_q = head_k_dim * num_k_heads;
+    let n_k = head_k_dim * num_k_heads;
+    let n_v = head_v_dim * num_v_heads;
+    let n_qkv = n_q + n_k + n_v;
+    let qkv_gate_out = n_qkv + n_z;
+
+    eprintln!("n_q={n_q} n_k={n_k} n_v={n_v} n_z={n_z} n_qkv={n_qkv} qkv_gate_out={qkv_gate_out}");
+    eprintln!("inner={inner} d_inner_check={}", head_v_dim * num_v_heads);
+
+    assert_eq!(
+        head_v_dim * num_v_heads,
+        inner,
+        "d_inner == head_v_dim*num_v_heads"
+    );
+    assert_eq!(n_v, inner);
+    assert_eq!(n_qkv, inner * 2);
+    assert_eq!(n_z, inner); // 128*32 == 4096 == inner in this model
+    assert_eq!(qkv_gate_out, inner * 3);
+    // beta/alpha split
+    let n_beta = num_v_heads;
+    let n_alpha = num_v_heads;
+    assert_eq!(n_beta + n_alpha, dt_rank * 2);
+    // conv input channels
+    let conv_channels = n_q + n_k + n_v;
+    assert_eq!(conv_channels, n_qkv);
+}
