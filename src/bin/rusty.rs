@@ -833,6 +833,17 @@ fn qwen4_smoke(path: &str) {
     let combined = rusty_engine::qwen4exp::hc_combine(&residual, &attn_linear, &inject, 2048, 4, 1);
     println!("hc_combine_norm={}", combined.iter().map(|x|x*x).sum::<f32>().sqrt());
 
+    // Shared expert FFN (real weights, Q8_0) as smoke
+    let gate_w = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &tn_ffn_gate_shexp(0)).unwrap();
+    let up_w = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &tn_ffn_up_shexp(0)).unwrap();
+    let down_w = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, &tn_ffn_down_shexp(0)).unwrap();
+    let gate_v = rusty_engine::kernel::matvec_q8_0(&gate_w, 512, 2048, &embd_vec);
+    let up_v = rusty_engine::kernel::matvec_q8_0(&up_w, 512, 2048, &embd_vec);
+    let mut hidden = vec![0.0f32; 512];
+    for i in 0..512 { let silu = gate_v[i] / (1.0 + (-gate_v[i]).exp()); hidden[i] = silu * up_v[i]; }
+    let shexp_out = rusty_engine::kernel::matvec_q8_0(&down_w, 2048, 512, &hidden);
+    println!("shexp_out_norm={}", shexp_out.iter().map(|x|x*x).sum::<f32>().sqrt());
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
