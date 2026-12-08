@@ -236,3 +236,54 @@ mod hc_tests {
         assert!((y[3] - 2.0).abs() < 1e-6);
     }
 }
+
+/// Minimal 1-token GDN recurrent step (no replay, kda=false), source-grounded from ggml gated_delta_net.
+/// q,k: [S_v, H_k], v: [S_v, H_v], g: [H_v] (scalar per head), beta: [H_v], state: [S_v*S_v*H_v] (transposed rows).
+/// Returns (output[S_v*H_v], new_state same shape).
+pub fn gated_delta_net_1tok(
+    q: &[f32], k: &[f32], v: &[f32], g: &[f32], beta: &[f32], state: &[f32],
+    s_v: usize, h_k: usize, h_v: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    assert_eq!(q.len(), s_v * h_k);
+    assert_eq!(k.len(), s_v * h_k);
+    assert_eq!(v.len(), s_v * h_v);
+    assert_eq!(g.len(), h_v);
+    assert_eq!(beta.len(), h_v);
+    assert_eq!(state.len(), s_v * s_v * h_v);
+    let scale = 1.0 / (s_v as f32).sqrt();
+    let mut out = vec![0.0f32; s_v * h_v];
+    let mut st = state.to_vec();
+    for hv in 0..h_v {
+        let hk = hv % h_k;
+        let qh = &q[hk * s_v..(hk + 1) * s_v];
+        let kh = &k[hk * s_v..(hk + 1) * s_v];
+        let vh = &v[hv * s_v..(hv + 1) * s_v];
+        let beta_v = beta[hv];
+        let g_v = g[hv].exp();
+        let s_base = hv * s_v * s_v;
+        // S *= exp(g)
+        for i in 0..(s_v * s_v) { st[s_base + i] *= g_v; }
+        // delta[j] = (v[j] - dot(S_row_j,k)) * beta
+        let mut delta = vec![0.0f32; s_v];
+        for j in 0..s_v {
+            let row = &st[s_base + j * s_v..s_base + (j + 1) * s_v];
+            let mut sum = 0.0f32;
+            for i in 0..s_v { sum += row[i] * kh[i]; }
+            delta[j] = (vh[j] - sum) * beta_v;
+        }
+        // S_row_j += k * delta[j]
+        for j in 0..s_v {
+            let dj = delta[j];
+            let row = &mut st[s_base + j * s_v..s_base + (j + 1) * s_v];
+            for i in 0..s_v { row[i] += kh[i] * dj; }
+        }
+        // out[j] = dot(S_row_j,q) * scale
+        for j in 0..s_v {
+            let row = &st[s_base + j * s_v..s_base + (j + 1) * s_v];
+            let mut sum = 0.0f32;
+            for i in 0..s_v { sum += row[i] * qh[i]; }
+            out[hv * s_v + j] = sum * scale;
+        }
+    }
+    (out, st)
+}

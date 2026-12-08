@@ -793,6 +793,14 @@ fn qwen4_smoke(path: &str) {
     println!("beta_real[0..4]={:?}", &beta_v[..4]);
     println!("gate_real[0..4]={:?}", &gate_v[..4]);
 
+    // Minimal GDN 1-token step (zero state)
+    let state0 = vec![0.0f32; 128*128*32];
+    let (gdn_out, _state1) = rusty_engine::qwen4exp::gated_delta_net_1tok(
+        &cq_n, &ck_n, &cv, &gate_v, &beta_v, &state0, 128, 16, 32,
+    );
+    let gdn_norm = gdn_out.iter().map(|x|x*x).sum::<f32>().sqrt();
+    println!("gdn_out_norm={gdn_norm} first4={:?}", &gdn_out[..4]);
+
     println!("qwen4_smoke_ok=true tensors_total={}", f.n_tensors);
 }
 
