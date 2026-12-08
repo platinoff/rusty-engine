@@ -28,6 +28,7 @@ fn main() {
             println!("  dump-f32 <file> <name> <out.bin>  raw LE f32 bytes of one tensor   (MC-2)");
             println!("  config <file>             read model hyperparameters (PH-305c)");
             println!("  validate <file>           check tensor names/dims vs config (PH-305e)");
+            println!("  qwen4-plan <file>         qwen4exp per-layer tensor plan (metadata-only)");
             println!("  tokenize -m <f> -p <txt>  BPE token ids, no weights      (PH-1305)");
             println!("  run -m <model> -p <text>  BPE text generation        (PH-306b)");
             println!("  run|serve --vision-prefix <f32> [--vision-at N]  inject GSV Q4 vision vectors after N prompt tokens (PH-1204)");
@@ -212,6 +213,13 @@ fn main() {
             Some(path) => validate(&path),
             None => {
                 eprintln!("usage: rusty validate <model.gguf>");
+                std::process::exit(2);
+            }
+        },
+        Some("qwen4-plan") => match args.next() {
+            Some(path) => qwen4_plan(&path),
+            None => {
+                eprintln!("usage: rusty qwen4-plan <model.gguf>");
                 std::process::exit(2);
             }
         },
@@ -663,15 +671,66 @@ fn config(path: &str) {
 }
 
 /// Check that every tensor the forward loop needs is present with the right dims (PH-305e).
-fn validate(path: &str) {
-    let f =
-        match rusty_engine::gguf::parse_file(Path::new(path), rusty_engine::gguf::INSPECT_WINDOW) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("rusty validate {path}: {e}");
-                std::process::exit(1);
+fn qwen4_plan(path: &str) {
+    use rusty_engine::qwen4exp_contract::{layer_kind, required_global_tensor_names, required_layer_tensor_names, BLOCK_COUNT};
+    let f = match rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("rusty qwen4-plan {path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cfg = match rusty_engine::model::ModelConfig::from_file(&f) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("rusty qwen4-plan {path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    if !cfg.is_qwen4exp() {
+        eprintln!("rusty qwen4-plan: arch {} is not qwen4exp", cfg.arch);
+        std::process::exit(2);
+    }
+    let has = |name: &str| f.tensors.iter().any(|t| t.name == name);
+    let mut missing = 0usize;
+    for name in required_global_tensor_names() {
+        let ok = has(&name);
+        println!("global\t{}\t{}", if ok { "ok" } else { "MISS" }, name);
+        if !ok { missing += 1; }
+    }
+    for layer in 0..BLOCK_COUNT {
+        let kind = layer_kind(layer);
+        let ple_present = has(&rusty_engine::qwen4exp_contract::tn_ple_key(layer));
+        for name in required_layer_tensor_names(layer, kind) {
+            let is_ple = name.contains(".ple_");
+            if is_ple && !ple_present {
+                continue; // PLE is per-layer optional (is_ple)
             }
-        };
+            let ok = has(&name);
+            if !ok {
+                println!("layer{}\tMISS\t{}", layer, name);
+                missing += 1;
+            }
+        }
+        if ple_present {
+            println!("layer{}\tple\tpresent", layer);
+        }
+    }
+    println!("layers={BLOCK_COUNT} missing={missing} tensors_total={}", f.n_tensors);
+    if missing > 0 { std::process::exit(1); }
+}
+
+fn validate(path: &str) {
+    let f = match rusty_engine::gguf::parse_file_split(
+        Path::new(path),
+        rusty_engine::gguf::INSPECT_WINDOW,
+    ) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("rusty validate {path}: {e}");
+            std::process::exit(1);
+        }
+    };
     let cfg = match rusty_engine::model::ModelConfig::from_file(&f) {
         Ok(c) => c,
         Err(e) => {
