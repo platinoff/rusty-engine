@@ -41,6 +41,17 @@ impl SteeringHook {
     }
 }
 
+/// Apply all matching hooks for a layer. Returns number of hooks applied.
+pub fn apply_steering_hooks(layer: usize, hidden: &mut [f32], hooks: &[SteeringHook]) -> usize {
+    let mut n = 0usize;
+    for h in hooks {
+        if h.apply(layer, hidden) {
+            n += 1;
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,5 +73,18 @@ mod tests {
         let mut h2 = vec![0.0, 0.0, 0.0];
         assert!(!hook.apply(2, &mut h2));
         assert_eq!(h2, vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn apply_steering_hooks_applies_all_matching() {
+        let hooks = vec![
+            SteeringHook::add(1, 1.0, vec![1.0, 1.0]),
+            SteeringHook::add(2, 2.0, vec![10.0, 10.0]),
+            SteeringHook::add(1, 0.5, vec![2.0, 2.0]),
+        ];
+        let mut h = vec![0.0, 0.0];
+        let n = apply_steering_hooks(1, &mut h, &hooks);
+        assert_eq!(n, 2);
+        assert_eq!(h, vec![2.0, 2.0]);
     }
 }
