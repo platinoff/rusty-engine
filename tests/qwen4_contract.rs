@@ -855,3 +855,56 @@ fn qwen4_moe_expert_dtype_evidence() {
         );
     }
 }
+
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF from data/models"]
+fn qwen4_qkv_gate_conv_structural_sanity() {
+    // Structural/non-oracle only: confirms fused qkv_gate + conv1d layout facts.
+    // No MTP. Routed MoE experts remain Q4_K (see qwen4_moe_expert_dtype_evidence).
+    let dir = qwen4_dir();
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f3 = parse_file(&shard3, 64 * 1024).expect("parse shard3");
+    let qkv = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.attn_qkv_gate.weight")
+        .expect("qkv_gate");
+    eprintln!(
+        "QKV_GATE ggml_type={} dtype={:?} dims={:?} offset={} ",
+        qkv.ggml_type, qkv.dtype, qkv.dims, qkv.offset
+    );
+    assert_eq!(qkv.ggml_type, 8); // Q8_0
+    assert_eq!(qkv.dims, vec![2048usize, 12288usize]);
+    let conv = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_conv1d.weight")
+        .expect("conv1d");
+    eprintln!(
+        "SSM_CONV1D ggml_type={} dtype={:?} dims={:?} offset={}",
+        conv.ggml_type, conv.dtype, conv.dims, conv.offset
+    );
+    assert_eq!(conv.dims, vec![4usize, 8192usize]);
+    let a = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_a")
+        .expect("ssm_a");
+    let dt = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_dt.bias")
+        .expect("dt");
+    let ba = f3
+        .tensors
+        .iter()
+        .find(|t| t.name == "blk.0.ssm_beta_alpha.weight")
+        .expect("beta_alpha");
+    eprintln!("SSM_A ggml_type={} dtype={:?} dims={:?}", a.ggml_type, a.dtype, a.dims);
+    eprintln!("SSM_DT_BIAS ggml_type={} dtype={:?} dims={:?}", dt.ggml_type, dt.dtype, dt.dims);
+    eprintln!("SSM_BETA_ALPHA ggml_type={} dtype={:?} dims={:?}", ba.ggml_type, ba.dtype, ba.dims);
+    assert_eq!(a.dims, vec![32usize]);
+    assert_eq!(dt.dims, vec![32usize]);
+    assert_eq!(ba.dims, vec![2048usize, 64usize]);
+}
