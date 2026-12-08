@@ -122,3 +122,138 @@ mod tests {
         assert_eq!(d.v_rows(), d.inner);
     }
 }
+
+pub fn tn_blk(layer: usize, suffix: &str) -> String {
+    format!("blk.{layer}.{suffix}")
+}
+
+// Recurrent (GDN/SSM) layer tensors
+pub fn tn_attn_qkv_gate(layer: usize) -> String {
+    tn_blk(layer, "attn_qkv_gate.weight")
+}
+pub fn tn_ssm_conv1d(layer: usize) -> String {
+    tn_blk(layer, "ssm_conv1d.weight")
+}
+pub fn tn_ssm_dt_bias(layer: usize) -> String {
+    tn_blk(layer, "ssm_dt.bias")
+}
+pub fn tn_ssm_a(layer: usize) -> String {
+    tn_blk(layer, "ssm_a")
+}
+pub fn tn_ssm_beta_alpha(layer: usize) -> String {
+    tn_blk(layer, "ssm_beta_alpha.weight")
+}
+pub fn tn_ssm_norm(layer: usize) -> String {
+    tn_blk(layer, "ssm_norm.weight")
+}
+pub fn tn_ssm_out(layer: usize) -> String {
+    tn_blk(layer, "ssm_out.weight")
+}
+
+// Full-attn layer tensors
+pub fn tn_attn_q(layer: usize) -> String {
+    tn_blk(layer, "attn_q.weight")
+}
+pub fn tn_attn_k(layer: usize) -> String {
+    tn_blk(layer, "attn_k.weight")
+}
+pub fn tn_attn_v(layer: usize) -> String {
+    tn_blk(layer, "attn_v.weight")
+}
+pub fn tn_attn_output(layer: usize) -> String {
+    tn_blk(layer, "attn_output.weight")
+}
+pub fn tn_attn_q_norm(layer: usize) -> String {
+    tn_blk(layer, "attn_q_norm.weight")
+}
+pub fn tn_attn_k_norm(layer: usize) -> String {
+    tn_blk(layer, "attn_k_norm.weight")
+}
+
+// HC (hyper-connections) tensors
+pub fn tn_hc_attn_norm(layer: usize) -> String {
+    tn_blk(layer, "hc_attn_norm.weight")
+}
+pub fn tn_hc_attn_up(layer: usize) -> String {
+    tn_blk(layer, "hc_attn_up.weight")
+}
+pub fn tn_hc_attn_down_inject(layer: usize) -> String {
+    tn_blk(layer, "hc_attn_down_inject.weight")
+}
+pub fn tn_hc_ffn_norm(layer: usize) -> String {
+    tn_blk(layer, "hc_ffn_norm.weight")
+}
+pub fn tn_hc_ffn_up(layer: usize) -> String {
+    tn_blk(layer, "hc_ffn_up.weight")
+}
+pub fn tn_hc_ffn_down_inject(layer: usize) -> String {
+    tn_blk(layer, "hc_ffn_down_inject.weight")
+}
+
+// Routed MoE + shared expert tensors
+pub fn tn_ffn_gate_inp(layer: usize) -> String {
+    tn_blk(layer, "ffn_gate_inp.weight")
+}
+pub fn tn_ffn_gate_exps(layer: usize) -> String {
+    tn_blk(layer, "ffn_gate_exps.weight")
+}
+pub fn tn_ffn_up_exps(layer: usize) -> String {
+    tn_blk(layer, "ffn_up_exps.weight")
+}
+pub fn tn_ffn_down_exps(layer: usize) -> String {
+    tn_blk(layer, "ffn_down_exps.weight")
+}
+pub fn tn_ffn_gate_inp_shexp(layer: usize) -> String {
+    tn_blk(layer, "ffn_gate_inp_shexp.weight")
+}
+pub fn tn_ffn_gate_shexp(layer: usize) -> String {
+    tn_blk(layer, "ffn_gate_shexp.weight")
+}
+pub fn tn_ffn_up_shexp(layer: usize) -> String {
+    tn_blk(layer, "ffn_up_shexp.weight")
+}
+pub fn tn_ffn_down_shexp(layer: usize) -> String {
+    tn_blk(layer, "ffn_down_shexp.weight")
+}
+
+// PLE tensors
+pub fn tn_ple_key(layer: usize) -> String {
+    tn_blk(layer, "ple_key.weight")
+}
+pub fn tn_ple_value(layer: usize) -> String {
+    tn_blk(layer, "ple_value.weight")
+}
+pub fn tn_ple_conv1d(layer: usize) -> String {
+    tn_blk(layer, "ple_conv1d.weight")
+}
+pub fn tn_ple_norm_key(layer: usize) -> String {
+    tn_blk(layer, "ple_norm_key.weight")
+}
+pub fn tn_ple_norm_query(layer: usize) -> String {
+    tn_blk(layer, "ple_norm_query.weight")
+}
+pub fn tn_ple_norm_conv(layer: usize) -> String {
+    tn_blk(layer, "ple_norm_conv.weight")
+}
+
+pub const TN_TOKEN_EMBD: &str = "token_embd.weight";
+pub const TN_OUTPUT_NORM: &str = "output_norm.weight";
+pub const TN_OUTPUT: &str = "output.weight";
+pub const TN_PER_LAYER_TOKEN_EMBD: &str = "per_layer_token_embd.weight";
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    #[test]
+    fn tensor_names_match_gguf_inventory() {
+        assert_eq!(tn_attn_qkv_gate(0), "blk.0.attn_qkv_gate.weight");
+        assert_eq!(tn_ssm_conv1d(0), "blk.0.ssm_conv1d.weight");
+        assert_eq!(
+            tn_hc_attn_down_inject(0),
+            "blk.0.hc_attn_down_inject.weight"
+        );
+        assert_eq!(tn_ffn_down_exps(39), "blk.39.ffn_down_exps.weight");
+        assert_eq!(tn_attn_q(3), "blk.3.attn_q.weight");
+        assert_eq!(TN_PER_LAYER_TOKEN_EMBD, "per_layer_token_embd.weight");
+    }
+}
