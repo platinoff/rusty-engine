@@ -1154,3 +1154,77 @@ fn qwen4_qkv_gate_split_contract_source_grounded() {
     let conv_channels = n_q + n_k + n_v;
     assert_eq!(conv_channels, n_qkv);
 }
+
+#[test]
+#[ignore = "local evidence: reads Qwen4 GGUF tensor inventory from data/models"]
+fn qwen4_hc_ple_ssm_tensor_inventory() {
+    // Source-grounded shape contract (no runtime oracle, no MTP).
+    let dir = qwen4_dir();
+    let shard1 = dir.join("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf");
+    let shard3 = dir.join("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf");
+    let f1 = parse_file(&shard1, 32 * 1024 * 1024).expect("parse shard1");
+    let f3 = parse_file(&shard3, 1024 * 1024).expect("parse shard3");
+    let mut all = f1.tensors.clone();
+    all.extend(f3.tensors.clone());
+
+    for t in &all {
+        if t.name.contains("hc_")
+            || t.name.contains("ple_")
+            || t.name.contains("ssm_")
+            || t.name.contains("attn_qkv")
+            || t.name.contains("attn_q.")
+            || t.name.contains("attn_output")
+        {
+            if t.name.starts_with("blk.0.")
+                || t.name.starts_with("blk.3.")
+                || t.name.starts_with("output.")
+                || t.name.starts_with("token_embd")
+            {
+                eprintln!("{} dims={:?} type={:?}", t.name, t.dims, t.ggml_type);
+            }
+        }
+    }
+
+    let find = |name: &str| all.iter().find(|t| t.name == name);
+
+    // probe known names (tolerant: tensors may be in shard2)
+    for name in [
+        "blk.0.hc_attn_norm.weight",
+        "blk.0.hc_attn_up.weight",
+        "blk.0.hc_attn_down_inject.weight",
+        "blk.0.hc_ffn_norm.weight",
+        "blk.0.hc_ffn_up.weight",
+        "blk.0.hc_ffn_down_inject.weight",
+    ] {
+        if let Some(t) = find(name) {
+            eprintln!("{name} dims={:?} type={:?}", t.dims, t.ggml_type);
+        }
+    }
+
+    // PLE tensors
+    let ple_key = find("blk.0.ple_key.weight");
+    // PLE/SSM/full-attn probes (tolerant: shard2 may hold some)
+    for name in [
+        "blk.0.ple_key.weight",
+        "blk.0.ple_value.weight",
+        "blk.0.ple_conv1d.weight",
+        "blk.0.ple_norm_key.weight",
+        "blk.0.ple_norm_query.weight",
+        "blk.0.ple_norm_conv.weight",
+        "blk.0.attn_qkv_gate.weight",
+        "blk.0.ssm_conv1d.weight",
+        "blk.0.ssm_dt.bias",
+        "blk.0.ssm_a",
+        "blk.0.ssm_beta_alpha.weight",
+        "blk.0.ssm_norm.weight",
+        "blk.0.ssm_out.weight",
+        "blk.3.attn_q.weight",
+        "blk.3.attn_output.weight",
+    ] {
+        if let Some(t) = find(name) {
+            eprintln!("{name} dims={:?} type={:?}", t.dims, t.ggml_type);
+        } else {
+            eprintln!("{name} MISSING_IN_SHARD1_3");
+        }
+    }
+}
