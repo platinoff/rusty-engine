@@ -256,6 +256,17 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("qwen4-greedy") => match (args.next(), args.next(), args.next(), args.next()) {
+            (Some(path), Some(prompt), max_new, maxl) => {
+                let n: usize = max_new.and_then(|s| s.parse().ok()).unwrap_or(4);
+                let ml: usize = maxl.and_then(|s| s.parse().ok()).unwrap_or(40);
+                qwen4_greedy(&path, &prompt, n, ml);
+            }
+            _ => {
+                eprintln!("usage: rusty qwen4-greedy <model.gguf> <prompt> [max_new] [max_layers]");
+                std::process::exit(2);
+            }
+        },
         Some("qwen4-decode") => match (args.next(), args.next()) {
             (Some(path), Some(ids)) => {
                 let f = rusty_engine::gguf::parse_file_split(std::path::Path::new(&path), 32*1024*1024).unwrap();
@@ -724,6 +735,210 @@ fn config(path: &str) {
 }
 
 /// Check that every tensor the forward loop needs is present with the right dims (PH-305e).
+fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
+    use rusty_engine::qwen4exp_contract::*;
+    let f = rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024).unwrap();
+    let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&f);
+    let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta.clone());
+    let mut ids = bpe.encode(prompt).unwrap_or_default();
+    if ids.is_empty() { ids.push(0); }
+    eprintln!("prompt tokens: {:?}", ids);
+
+    let read_f32 = |name: &str| -> Vec<f32> {
+        let bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap();
+        bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0],b[1],b[2],b[3]])).collect()
+    };
+    let read_bytes = |name: &str| -> Vec<u8> {
+        rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap()
+    };
+    let emb = f.tensors.iter().find(|t| t.name == TN_TOKEN_EMBD).unwrap();
+    let n_embd = emb.dims[0];
+    let row_bytes = (n_embd / 32) * 34;
+    let embd_row = |token_id: usize| -> Vec<f32> {
+        let row = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, TN_TOKEN_EMBD, token_id*row_bytes, row_bytes).unwrap();
+        let mut x = vec![0.0f32; n_embd];
+        for (bi, blk) in row.chunks_exact(34).enumerate() {
+            let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+            for j in 0..32 { x[bi*32+j] = (blk[2+j] as i8 as f32) * d; }
+        }
+        x
+    };
+
+    let layers = max_layers.min(BLOCK_COUNT);
+    // state per layer
+    let mut gdn_state: Vec<Vec<f32>> = vec![vec![0.0f32; 128*128*32]; layers];
+    let mut conv_state: Vec<Vec<f32>> = vec![vec![0.0f32; 8192*3]; layers]; // last 3 tokens per channel
+    // full-attn kv cache per layer: vec of (k[512], v[512]) per position
+    let mut kv_k: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
+    let mut kv_v: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
+
+    let mut pos: usize = 0;
+    let mut generated: Vec<u32> = Vec::new();
+    let total = ids.len() + max_new;
+    let mut all_ids = ids.clone();
+
+    for step in 0..total {
+        let token_id = if step < ids.len() { ids[step] as usize } else { *generated.last().unwrap() as usize };
+        let x = embd_row(token_id);
+        let mut residual = vec![0.0f32; n_embd * 4];
+        for c in 0..4 { residual[c*n_embd..(c+1)*n_embd].copy_from_slice(&x); }
+
+        for layer in 0..layers {
+            let kind = layer_kind(layer);
+            let hc_norm = read_f32(&tn_hc_attn_norm(layer));
+            let hc_down = read_bytes(&tn_hc_attn_down_inject(layer));
+            let hc_up = read_bytes(&tn_hc_attn_up(layer));
+            let (mixed, inject) = rusty_engine::qwen4exp::hc_mix_1tok(&residual, &hc_norm, &hc_down, &hc_up, n_embd, 4, 256);
+
+            let attn_linear = match kind {
+                Qwen4ExpLayerKind::Recurrent => {
+                    let qkv_bytes = read_bytes(&tn_attn_qkv_gate(layer));
+                    let qkv_out = rusty_engine::kernel::matvec_q8_0(&qkv_bytes, 12288, n_embd, &mixed);
+                    let (qkv_mixed, z) = rusty_engine::qwen4exp::split_qkvz(&qkv_out, 8192, 4096, 1);
+                    let (_q,_k,vv) = rusty_engine::qwen4exp::split_qkv(&qkv_mixed, 2048, 2048, 4096, 1);
+                    let conv_w = read_f32(&tn_ssm_conv1d(layer));
+                    let mut conv_silu = vec![0.0f32; 8192];
+                    for ch in 0..8192 {
+                        let mut acc = 0.0f32;
+                        for kpos in 0..4 {
+                            let w = conv_w[kpos + ch*4];
+                            let inp = if kpos < 3 { conv_state[layer][ch*3 + kpos] } else { qkv_mixed[ch] };
+                            acc += w * inp;
+                        }
+                        conv_silu[ch] = acc / (1.0 + (-acc).exp());
+                    }
+                    // update conv state
+                    for ch in 0..8192 { conv_state[layer][ch*3] = conv_state[layer][ch*3+1]; conv_state[layer][ch*3+1] = conv_state[layer][ch*3+2]; conv_state[layer][ch*3+2] = qkv_mixed[ch]; }
+                    let (cq, rest) = conv_silu.split_at(2048);
+                    let (ck, cv) = rest.split_at(2048);
+                    let cq_n = rusty_engine::qwen4exp::gdn_l2_norm(cq, 1e-6);
+                    let ck_n = rusty_engine::qwen4exp::gdn_l2_norm(ck, 1e-6);
+                    let beta_alpha = read_bytes(&tn_ssm_beta_alpha(layer));
+                    let mut ba = vec![0.0f32; 64];
+                    for row in 0..64 { let mut acc=0.0f32; let base=row*n_embd*2; for col in 0..n_embd { let bits=u16::from_le_bytes([beta_alpha[base+col*2], beta_alpha[base+col*2+1]]); acc += f32::from_bits((bits as u32)<<16)*mixed[col]; } ba[row]=acc; }
+                    let dt_bias = read_f32(&tn_ssm_dt_bias(layer));
+                    let ssm_a = read_f32(&tn_ssm_a(layer));
+                    let (beta_v, gate_v) = rusty_engine::qwen4exp::compute_beta_gate(&ba[..32], &ba[32..], &dt_bias, &ssm_a);
+                    let (gdn_out, new_state) = rusty_engine::qwen4exp::gated_delta_net_1tok(&cq_n, &ck_n, cv, &gate_v, &beta_v, &gdn_state[layer], 128, 16, 32);
+                    gdn_state[layer] = new_state;
+                    let ssm_norm_w = read_f32(&tn_ssm_norm(layer));
+                    let mut gated = vec![0.0f32; 4096];
+                    for h in 0..32 { let off=h*128; let mut ss=0.0f32; for i in 0..128{let v=gdn_out[off+i]; ss+=v*v;} let inv=1.0/((ss/128.0)+1e-6).sqrt(); for i in 0..128{ let zn=1.0/(1.0+(-z[off+i]).exp()); gated[off+i]=gdn_out[off+i]*inv*ssm_norm_w[i]*zn; } }
+                    let ssm_out = read_bytes(&tn_ssm_out(layer));
+                    rusty_engine::kernel::matvec_q8_0(&ssm_out, n_embd, 4096, &gated)
+                }
+                Qwen4ExpLayerKind::FullAttn => {
+                    let q_w = read_bytes(&tn_attn_q(layer));
+                    let k_w = read_bytes(&tn_attn_k(layer));
+                    let v_w = read_bytes(&tn_attn_v(layer));
+                    let o_w = read_bytes(&tn_attn_output(layer));
+                    let q_full = rusty_engine::kernel::matvec_q8_0(&q_w, 8192, n_embd, &mixed);
+                    let k_cur = rusty_engine::kernel::matvec_q8_0(&k_w, 512, n_embd, &mixed);
+                    let v_cur = rusty_engine::kernel::matvec_q8_0(&v_w, 512, n_embd, &mixed);
+                    let qn_w = read_f32(&tn_attn_q_norm(layer));
+                    let kn_w = read_f32(&tn_attn_k_norm(layer));
+                    // norm k
+                    let mut k_normed = vec![0.0f32; 512];
+                    for h in 0..2 { let base=h*256; let mut ss=0.0f32; for i in 0..256{let v=k_cur[base+i]; ss+=v*v;} let inv=1.0/((ss/256.0)+1e-6).sqrt(); for i in 0..256 { k_normed[base+i]=k_cur[base+i]*inv*kn_w[i]; } }
+                    kv_k[layer].push(k_normed);
+                    kv_v[layer].push(v_cur.clone());
+                    let mut attn_out = vec![0.0f32; 4096];
+                    for h in 0..16usize {
+                        let base = h * 512;
+                        let mut qh = [0.0f32; 256];
+                        let mut ss=0.0f32; for i in 0..256{let v=q_full[base+i]; ss+=v*v;} let inv=1.0/((ss/256.0)+1e-6).sqrt();
+                        for i in 0..256 { qh[i]=q_full[base+i]*inv*qn_w[i]; }
+                        let mut gate = [0.0f32;256]; for i in 0..256 { gate[i]=1.0/(1.0+(-q_full[base+256+i]).exp()); }
+                        let kv = h / 8;
+                        // attention over cached positions (no RoPE, dot-product scaled)
+                        let mut scores = Vec::with_capacity(kv_k[layer].len());
+                        for tpos in 0..kv_k[layer].len() {
+                            let mut dot=0.0f32; let kk=&kv_k[layer][tpos][kv*256..(kv+1)*256];
+                            for i in 0..256 { dot += qh[i]*kk[i]; }
+                            scores.push(dot / (256.0f32).sqrt());
+                        }
+                        let maxs = scores.iter().cloned().fold(f32::NEG_INFINITY,f32::max);
+                        let mut exps: Vec<f32> = scores.iter().map(|s| (s-maxs).exp()).collect();
+                        let sum: f32 = exps.iter().sum();
+                        for e in exps.iter_mut() { *e /= sum; }
+                        for i in 0..256 {
+                            let mut acc=0.0f32;
+                            for tpos in 0..kv_v[layer].len() { acc += exps[tpos]*kv_v[layer][tpos][kv*256+i]; }
+                            attn_out[h*256+i] = acc * gate[i];
+                        }
+                    }
+                    rusty_engine::kernel::matvec_q8_0(&o_w, n_embd, 4096, &attn_out)
+                }
+            };
+            residual = rusty_engine::qwen4exp::hc_combine(&residual, &attn_linear, &inject, n_embd, 4, 1);
+
+            // FFN
+            let hc_norm_f = read_f32(&tn_hc_ffn_norm(layer));
+            let hc_down_f = read_bytes(&tn_hc_ffn_down_inject(layer));
+            let hc_up_f = read_bytes(&tn_hc_ffn_up(layer));
+            let (mixed_f, inject_f) = rusty_engine::qwen4exp::hc_mix_1tok(&residual, &hc_norm_f, &hc_down_f, &hc_up_f, n_embd, 4, 256);
+            let gate_w = read_bytes(&tn_ffn_gate_shexp(layer));
+            let up_w = read_bytes(&tn_ffn_up_shexp(layer));
+            let down_w = read_bytes(&tn_ffn_down_shexp(layer));
+            let gv = rusty_engine::kernel::matvec_q8_0(&gate_w, 512, n_embd, &mixed_f);
+            let uv = rusty_engine::kernel::matvec_q8_0(&up_w, 512, n_embd, &mixed_f);
+            let mut hidden = vec![0.0f32; 512];
+            for i in 0..512 { let silu = gv[i]/(1.0+(-gv[i]).exp()); hidden[i]=silu*uv[i]; }
+            let shexp_out = rusty_engine::kernel::matvec_q8_0(&down_w, n_embd, 512, &hidden);
+            let gate_inp = read_f32(&tn_ffn_gate_inp(layer));
+            let mut rlogits = vec![0.0f32; 256];
+            for row in 0..256 { let mut acc=0.0f32; let base=row*n_embd; for col in 0..n_embd { acc += gate_inp[base+col]*mixed_f[col]; } rlogits[row]=acc; }
+            let mut idxs: Vec<usize> = (0..256).collect();
+            idxs.sort_by(|&a,&b| rlogits[b].partial_cmp(&rlogits[a]).unwrap());
+            let topk = &idxs[..8];
+            let maxlgt = topk.iter().map(|&i| rlogits[i]).fold(f32::NEG_INFINITY, f32::max);
+            let mut wts=[0.0f32;8]; let mut sum=0.0f32; for (j,&i) in topk.iter().enumerate(){wts[j]=(rlogits[i]-maxlgt).exp(); sum+=wts[j];} for w in wts.iter_mut(){*w/=sum;}
+            let expert_bytes = (512*n_embd/256)*144;
+            let mut moe_out = vec![0.0f32; n_embd];
+            for (j,&e) in topk.iter().enumerate() {
+                let off = e * expert_bytes;
+                let g0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_gate_exps(layer), off, expert_bytes).unwrap();
+                let u0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_up_exps(layer), off, expert_bytes).unwrap();
+                let d0 = rusty_engine::gguf::read_tensor_bytes_split_range(std::path::Path::new(path), &f, &tn_ffn_down_exps(layer), off, expert_bytes).unwrap();
+                let rg = rusty_engine::kernel::matvec_q4_k_dispatch(&g0, 512, n_embd, &mixed_f);
+                let ru = rusty_engine::kernel::matvec_q4_k_dispatch(&u0, 512, n_embd, &mixed_f);
+                let mut rh = vec![0.0f32; 512]; for i in 0..512 { let silu=rg[i]/(1.0+(-rg[i]).exp()); rh[i]=silu*ru[i]; }
+                let rout = rusty_engine::kernel::matvec_q4_k_dispatch(&d0, n_embd, 512, &rh);
+                for i in 0..n_embd { moe_out[i] += wts[j]*rout[i]; }
+            }
+            let shexp_gate_w = read_f32(&tn_ffn_gate_inp_shexp(layer));
+            let mut shexp_gate = 0.0f32; for i in 0..n_embd { shexp_gate += shexp_gate_w[i]*mixed_f[i]; }
+            shexp_gate = 1.0/(1.0+(-shexp_gate).exp());
+            let mut ffn_out = moe_out; for i in 0..n_embd { ffn_out[i] += shexp_out[i]*shexp_gate; }
+            residual = rusty_engine::qwen4exp::hc_combine(&residual, &ffn_out, &inject_f, n_embd, 4, 1);
+        }
+
+        let ohn = read_f32("output_hc_norm.weight");
+        let ohd = read_bytes("output_hc_down.weight");
+        let ohu = read_bytes("output_hc_up.weight");
+        let hidden_out = rusty_engine::qwen4exp::hc_mix_1tok_noinject(&residual, &ohn, &ohd, &ohu, n_embd, 4, 256);
+        let out_w = read_bytes("output.weight");
+        let out_t = f.tensors.iter().find(|t| t.name=="output.weight").unwrap();
+        let vocab = out_t.dims[1];
+        let logits = rusty_engine::kernel::matvec_q8_0(&out_w, vocab, n_embd, &hidden_out);
+        let mut top: Vec<(usize,f32)> = logits.iter().cloned().enumerate().collect();
+        top.sort_by(|a,b| b.1.partial_cmp(&a.1).unwrap());
+        let next = top[0].0 as u32;
+        let txt = bpe.decode(&[next]);
+        if step < ids.len()-1 {
+            eprintln!("prefill pos={pos} tok={} -> next={} {:?}", token_id, next, txt);
+        } else {
+            println!("gen pos={pos} next={} score={:.4} text={:?}", next, top[0].1, txt);
+            generated.push(next);
+            all_ids.push(next);
+            if generated.len() >= max_new { break; }
+        }
+        pos += 1;
+    }
+    let full = bpe.decode(&all_ids);
+    println!("FULL={:?}", full);
+}
+
 fn qwen4_forward1(path: &str, token_id: usize, max_layers: usize) {
     use rusty_engine::qwen4exp_contract::*;
     let f = rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024).unwrap();
