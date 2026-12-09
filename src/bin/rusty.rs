@@ -260,6 +260,12 @@ fn main() {
             (Some(path), Some(ids)) => {
                 let f = rusty_engine::gguf::parse_file_split(std::path::Path::new(&path), 32*1024*1024).unwrap();
                 let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&f);
+                if ids == "--meta" {
+                    println!("bos={:?} eos={:?} unk={:?} pad={:?} add_bos={:?} add_eos={:?}", meta.bos_token_id, meta.eos_token_id, meta.unknown_token_id, meta.padding_token_id, meta.add_bos_token, meta.add_eos_token);
+                    println!("model={:?} pre={:?} vocab={}", meta.model, meta.pre, meta.tokens.len());
+                    for (s,id) in meta.special_tokens().iter().take(30) { println!("special {id}\t{:?}", s); }
+                    return;
+                }
                 let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta);
                 for id_s in ids.split(',') {
                     if let Ok(id) = id_s.trim().parse::<u32>() {
@@ -268,7 +274,7 @@ fn main() {
                     }
                 }
             }
-            _ => { eprintln!("usage: rusty qwen4-decode <model.gguf> <id,id,...>"); std::process::exit(2); }
+            _ => { eprintln!("usage: rusty qwen4-decode <model.gguf> <id,id,...|--meta>"); std::process::exit(2); }
         },
         Some("tokenize") => tokenize_cmd(args),
         Some("run") => run(args),
