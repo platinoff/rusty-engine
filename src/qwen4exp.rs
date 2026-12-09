@@ -419,10 +419,11 @@ pub fn hc_mix_1tok_noinject(
     }
     let mut lo = matvec_auto(down_w, hc_lr, hc_dim, &xn);
     let inv_hc = 1.0 / hc as f32;
+    // source: lo = silu(scale(mm(down, xn), 1/hc))
     for v in lo.iter_mut() {
-        *v = (*v * inv_hc) / (1.0 + (-(*v * inv_hc)).exp());
-    } // scale then silu? wait
-      // source: lo = silu(scale(mm(down,xn), 1/hc))
+        let s = *v * inv_hc;
+        *v = s / (1.0 + (-s).exp());
+    }
     let gate = matvec_auto(up_w, hc_dim, hc_lr, &lo);
     let mut gated = vec![0.0f32; hc_dim];
     for i in 0..hc_dim {

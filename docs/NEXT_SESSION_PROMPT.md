@@ -2,10 +2,13 @@
 
 ## Сталий стан (2026-12-09) — почати звідси
 
-- **HEAD `123be34`** (`P3-6o`: префіл без output-head для проміжних позицій), clean/pushed.
-  Цей же день: `58088aa` P3-6n (full-attn op-дампи), `e30dc27` P3-6m (greedy-послідовність
-  parity), `c383a08` P3-6l (токенайзер pre-split), `ac4a68f` P3-6k (AVX2 Q8_0 dispatch +
-  кеш-бюджет + parity-тести), `6d6c314` P3-6j (PLE + per-head GDN L2 + oracle).
+- **HEAD `fce7bb7`** (`P3-6u`: QSA indexer + block selection), clean/pushed.
+  Цей же день пізніше: `9763e1e` P3-6t (batched-prefill скелет), `6d47629` P3-6s (LFU кеш
+  експертів), `6855b5e` P3-6r (I/O-облік + per-layer кеш), `43ded6c` (CI clippy fix),
+  `ac33d5e` P3-6q, `123be34` P3-6o (prefill head skip), `58088aa` P3-6n (full-attn op-дампи),
+  `e30dc27` P3-6m (greedy-послідовність parity), `c383a08` P3-6l (токенайзер pre-split),
+  `ac4a68f` P3-6k (AVX2 Q8_0 dispatch + кеш-бюджет + parity-тести), `6d6c314` P3-6j
+  (PLE + per-head GDN L2 + oracle).
 - **Парність з llama.cpp закріплена трьома якорями:** France top-5 (`11751, 3750, 1259,
   31586, 7201`), `2+2=` → 8 токенів `5 for values of 2 and `, chat `Hello` → `248068 760
   1156 1066 1018`. Два з них у `tests/qwen4_parity.rs` (`#[ignore]`, `--release`). Токенайзер
@@ -27,9 +30,10 @@
 - **Парність:** проміжні тензори шару 0 і per-layer residual-стріми узгоджуються з oracle до
   ~0.5 % (різниця = q8_1 квантизація активацій у llama.cpp; наш шлях точніший f32).
   Numerics-only, без G13/quality claim.
-- **Відкрито:** QSA-вибір для довгих контекстів (>2048 клітинок) у Rusty не реалізований
-  (для коротких dense == QSA); швидкість (~21 s/токен release, CPU); точна парність
-  з llama.cpp (q8_1) опційна.
+- **Відкрито:** QSA-вибір реалізовано й звірено з oracle на indexer-рівні (`P3-6u`), але
+  реальний прогін на >8k контексті ще не робився — блокує швидкість prefill'у
+  (~17-21 s/токен release, CPU, I/O-bound; batched prefill лише -7% на цьому боксі);
+  точна парність з llama.cpp (q8_1) опційна. Vision/mmproj заблокований відсутністю ваг.
 - Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати; MSYS2 bash, не PowerShell.
 
 ## Архів сталого стану (2026-11-28)
