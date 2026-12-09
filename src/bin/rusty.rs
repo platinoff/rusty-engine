@@ -256,6 +256,20 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("qwen4-decode") => match (args.next(), args.next()) {
+            (Some(path), Some(ids)) => {
+                let f = rusty_engine::gguf::parse_file_split(std::path::Path::new(&path), 32*1024*1024).unwrap();
+                let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&f);
+                let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta);
+                for id_s in ids.split(',') {
+                    if let Ok(id) = id_s.trim().parse::<u32>() {
+                        let txt = bpe.decode(&[id]);
+                        println!("{id}\t{:?}", txt);
+                    }
+                }
+            }
+            _ => { eprintln!("usage: rusty qwen4-decode <model.gguf> <id,id,...>"); std::process::exit(2); }
+        },
         Some("tokenize") => tokenize_cmd(args),
         Some("run") => run(args),
         Some("audit") => audit_cmd(args),
@@ -867,6 +881,13 @@ fn qwen4_forward1(path: &str, token_id: usize, max_layers: usize) {
     let mut top: Vec<(usize,f32)> = logits.iter().cloned().enumerate().collect();
     top.sort_by(|a,b| b.1.partial_cmp(&a.1).unwrap());
     println!("top5_logits={:?}", &top[..5.min(top.len())]);
+    // decode top tokens (best-effort)
+    let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&f);
+    let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta);
+    for (id, score) in top.iter().take(10) {
+        let txt = bpe.decode(&[*id as u32]);
+        println!("  token_id={id} score={score:.4} text={:?}", txt);
+    }
 }
 
 fn qwen4_smoke(path: &str) {
