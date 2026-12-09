@@ -10,7 +10,7 @@
 //! matvec dominates and is applied with a small std-threads fan-out.
 //!
 //! Precision: HF `transformers` runs the `best_checkpoint` under `bf16`
-//! autocast. Set [`BF16_MODE`] (`--precision bf16`) to reproduce that
+//! autocast. Set `BF16_MODE` (`--precision bf16`) to reproduce that
 //! semantics exactly (every intermediate rounded to bf16); default off
 //! (fp32 — stricter than reference, deterministic).
 

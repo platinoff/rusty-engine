@@ -1217,7 +1217,7 @@ pub(crate) fn dot_f32_x4x2_dispatch(
     (dot_f32_x4_dispatch(a0, b), dot_f32_x4_dispatch(a1, b))
 }
 
-/// Runtime-dispatched [`dot_f32_avx2_x4`]: AVX2+FMA when reported, else four scalar folds.
+/// Runtime-dispatched `dot_f32_avx2_x4`: AVX2+FMA when reported, else four scalar folds.
 pub fn dot_f32_x4_dispatch(a: &[f32], b: [&[f32]; 4]) -> [f32; 4] {
     #[cfg(target_arch = "x86_64")]
     {
@@ -1258,7 +1258,7 @@ unsafe fn axpy_f32_avx2(y: &mut [f32], x: &[f32], a: f32) {
     }
 }
 
-/// Runtime-dispatched [`axpy_f32_avx2`], bit-identical to the scalar loop.
+/// Runtime-dispatched `axpy_f32_avx2`, bit-identical to the scalar loop.
 pub fn axpy_f32_dispatch(y: &mut [f32], x: &[f32], a: f32) {
     #[cfg(target_arch = "x86_64")]
     {
@@ -1286,7 +1286,7 @@ fn exp2_table() -> Box<[f32; EXP_NEG_STEPS + 1]> {
     tab
 }
 
-/// Process-wide [`exp2_table`] handle: take it once outside a hot loop so every element
+/// Process-wide `exp2_table` handle: take it once outside a hot loop so every element
 /// conversion skips the `OnceLock` check.
 pub fn exp2_table_ref() -> &'static [f32; EXP_NEG_STEPS + 1] {
     static TAB: std::sync::OnceLock<Box<[f32; EXP_NEG_STEPS + 1]>> = std::sync::OnceLock::new();
@@ -1318,7 +1318,7 @@ pub fn exp_neg_fast(x: f32, tab: &[f32; EXP_NEG_STEPS + 1]) -> f32 {
     e * f32::from_bits(((n as i32 + 127) as u32) << 23)
 }
 
-/// Activation rows per matmul cache tile (see [`matmul_reuse`]).
+/// Activation rows per matmul cache tile (see `matmul_reuse`).
 ///
 /// This is a dequant-amortization knob first and a cache knob second: a weight row is
 /// dequantized once per tile, so `n / (tile · n)` ≈ `1/tile` of the MACs are spent on dequant.
@@ -1338,7 +1338,7 @@ const MATMUL_ROW_TILE: usize = 96;
 /// worse on Q4_K, so both quant paths keep one constant.
 const MATMUL_ROW_TILE_K: usize = MATMUL_ROW_TILE;
 
-/// Activation rows sharing one weight-row load in [`matmul_reuse`] (register blocking).
+/// Activation rows sharing one weight-row load in `matmul_reuse` (register blocking).
 ///
 /// Four (`PH-203n`). Eight independent accumulators do hide the 4-cycle `vfmadd` latency and win
 /// 1.10–1.13× single-thread (`matmul_q5_0_grouped`), but the pool calls this kernel once per
@@ -1590,7 +1590,7 @@ fn dequant_row(
 }
 
 /// The pre-`PH-203l` accumulator: one `dot` per quant block, each f32-added into the row total.
-/// Kept as the numeric oracle and bench A/B for [`matmul_reuse`] (`#[doc(hidden)]` bench hooks
+/// Kept as the numeric oracle and bench A/B for `matmul_reuse` (`#[doc(hidden)]` bench hooks
 /// `matmul_q5_0_blockwise`), because it is the path the recorded golden fingerprints came from.
 #[allow(clippy::too_many_arguments)]
 fn matmul_reuse_blocks(
@@ -1636,7 +1636,7 @@ fn matmul_reuse_blocks(
     out
 }
 
-/// Batched Q4_0 `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q4_0 `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q4_0_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     debug_assert_eq!(n % 32, 0, "matmul_q4_0_dispatch: n%32");
     matmul_reuse(
@@ -1655,7 +1655,7 @@ pub fn matmul_q4_0_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize
     )
 }
 
-/// Batched Q5_0 `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q5_0 `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q5_0_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     debug_assert_eq!(n % 32, 0, "matmul_q5_0_dispatch: n%32");
     matmul_reuse(
@@ -1848,7 +1848,7 @@ pub fn matmul_q5_0_rb1(
 }
 
 /// Batched Q5_0 through the per-block accumulator ([`matmul_reuse_blocks`]): the numeric
-/// oracle and bench A/B for [`matmul_reuse`] (`PH-203l`).
+/// oracle and bench A/B for `matmul_reuse` (`PH-203l`).
 #[doc(hidden)]
 pub fn matmul_q5_0_blockwise(
     w: &[u8],
@@ -1862,7 +1862,7 @@ pub fn matmul_q5_0_blockwise(
     matmul_reuse_blocks(w, m, n, x, rows, tile, 22, 32, dq_q5_0_block)
 }
 
-/// Batched Q8_0 `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q8_0 `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q8_0_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     debug_assert_eq!(n % 32, 0, "matmul_q8_0_dispatch: n%32");
     matmul_reuse(
@@ -1931,17 +1931,17 @@ fn matmul_k(
     )
 }
 
-/// Batched Q4_K `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q4_K `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q4_k_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     matmul_k(12, w, m, n, x, rows, MATMUL_ROW_TILE_K, MATMUL_W_ROWS)
 }
 
-/// Batched Q5_K `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q5_K `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q5_k(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     matmul_k(13, w, m, n, x, rows, MATMUL_ROW_TILE_K, MATMUL_W_ROWS)
 }
 
-/// Batched Q6_K `W[m×n] · X[rows×n]` (see [`matmul_reuse`]).
+/// Batched Q6_K `W[m×n] · X[rows×n]` (see `matmul_reuse`).
 pub fn matmul_q6_k_dispatch(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
     matmul_k(14, w, m, n, x, rows, MATMUL_ROW_TILE_K, MATMUL_W_ROWS)
 }

@@ -10,7 +10,7 @@
 //!
 //! The arithmetic is fixed to one order of operations shared by both passes:
 //! [`gdn_prefill`] projects + convolves the whole sequence, then walks the tokens in
-//! order through the same [`delta_step`] that [`gdn_decode_step`] runs — so a fresh
+//! order through the same `delta_step` that [`gdn_decode_step`] runs — so a fresh
 //! prefill and a step-by-step decode land on bit-identical states (unit-tested).
 //!
 //! Constants follow fla/Qwen3-Next Gated DeltaNet: L2-normalized q/k heads, query scale
@@ -300,7 +300,7 @@ fn push_conv_window(g: &GdnGeom, win: &mut [f32], fresh: &[f32]) {
 }
 
 /// Batched prefill of a whole prompt: projections and the conv run row-tiled, then the
-/// recurrence walks the tokens in order through [`delta_step`] — **bit-identical** to
+/// recurrence walks the tokens in order through `delta_step` — **bit-identical** to
 /// feeding the same rows one at a time through [`gdn_decode_step`] (unit-tested).
 /// Returns the `rows × d_model` block output and fills `st` with the end state.
 pub fn gdn_prefill(

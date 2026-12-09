@@ -226,8 +226,8 @@ pub fn q35_decode_step(
 }
 
 /// Prefill `rows` tokens starting at absolute position `pos_start`: projections are done
-/// row-wise through the SAME [`project_rope_append`] (ascending positions), then each
-/// row attends through the SAME [`attend_row`] — so the result is bit-identical to
+/// row-wise through the SAME `project_rope_append` (ascending positions), then each
+/// row attends through the SAME `attend_row` — so the result is bit-identical to
 /// calling [`q35_decode_step`] per token (unit-tested). Appends everything to `kv`.
 pub fn q35_prefill(
     w: &Q35Weights<'_>,

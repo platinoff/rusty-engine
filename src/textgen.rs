@@ -555,7 +555,7 @@ fn chat_response_impl(
 }
 
 /// OpenAI-shaped `chat.completion` body. `content` must already be JSON-escaped
-/// (see [`escape_json_text`]). Split out so the wire contract is unit-testable
+/// (see `escape_json_text`). Split out so the wire contract is unit-testable
 /// without a loaded model: a missing **root** `}` here produced invalid JSON that
 /// `curl` and the tokenizer gates accepted but the hub's `serde_json` rejected,
 /// surfacing as a `null` proxy reply end-to-end (PH-507).

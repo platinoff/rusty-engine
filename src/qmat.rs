@@ -159,7 +159,7 @@ impl QMat {
     ///
     /// Split axis follows the activation working set (`PH-203n`):
     ///
-    /// - `X` fits [`MATMUL_X_L3_BUDGET`] (gate/up, q/k/v/o — 3.4 MiB at 961 × 896): split by
+    /// - `X` fits `MATMUL_X_L3_BUDGET` (gate/up, q/k/v/o — 3.4 MiB at 961 × 896): split by
     ///   **input rows**, so every worker owns a slice of `X` that stays in cache while the
     ///   weights stream past it (`74.5 GMAC/s` measured against `62.4` for the other axis).
     /// - `X` does not fit (down, 18.7 MiB at 961 × 4864): split by **output rows** instead.
