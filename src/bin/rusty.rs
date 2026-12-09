@@ -790,7 +790,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         buf
     };
     // Per-tensor cache budget (MiB): small tensors stay resident across tokens.
-    // 4 MiB default keeps the 7.4 GiB node safe; raise on a box with free RAM.
+    // Measured on the 7.4 GiB box: 4 / 64 / 512 / 1024 MiB are all within noise
+    // (120-127 s for 7 tokens) - the OS page cache already covers the hot set and
+    // a userspace copy just competes with it, so the default stays small.
     let cache_limit: usize = std::env::var("RUSTY_WEIGHT_CACHE_MB")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
@@ -811,8 +813,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         let skip = name.contains("ffn_gate_exps")
             || name.contains("ffn_up_exps")
             || name.contains("ffn_down_exps")
-            || name == TN_TOKEN_EMBD
-            || name == "output.weight"
+            || name == TN_TOKEN_EMBD // read row-wise, never whole
             || bytes.len() > cache_limit;
         if !skip {
             cache.borrow_mut().insert(name.to_string(), bytes.clone());
@@ -1281,6 +1282,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 *w /= sum;
             }
             cb_dump(pos, layer, "ffn_moe_weights_norm", &wts);
+            if std::env::var_os("RUSTY_ROUTE_LOG").is_some() {
+                eprintln!("route pos={pos} layer={layer} topk={:?}", topk);
+            }
             let expert_bytes = (512 * n_embd / 256) * 144;
             let mut moe_out = vec![0.0f32; n_embd];
             for (j, &e) in topk.iter().enumerate() {
