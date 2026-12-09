@@ -1164,3 +1164,14 @@ fingerprint + `moe_parity` (3) + `dense_runner_loads_real_qwen` **ok** (greedy-�
 - `58088aa` P3-6n: дампи full-attn шару 3 (Qcur/Kcur/Vcur/gate/pregate/gated/output) - ~0.3-1.5% від oracle, структурних розбіжностей нема.
 - `123be34` P3-6o: mid-prefill без output-head (131 -> 122 s на France 5+2); chat-послідовність збігається з oracle.
 - Гейт: `cargo xtask check` зелений; oracle-джерела в `S:/rust/GSV/target/live/`.
+
+### Продовження 37 - 2026-12-09: P3-6q..P3-6v (QSA, prefill split, polish)
+
+- `ac33d5e` P3-6q: route-лог + чесна нотатка про кеш ваг (4/64/512/1024 MiB у межах шуму).
+- `6855b5e` P3-6r: I/O-облік (`RUSTY_IO_STATS=1`) - ~2.0 GB/токен на ~128 MB/s; per-layer кеш експертів (`RUSTY_EXPERT_CACHE_PER_LAYER`).
+- `43ded6c` fix: clippy::type_complexity (CI run 12 зелений).
+- `6d47629` P3-6s: LFU+LRU політика кешу експертів; K=8 ~25%, K=16 ~40% влучань, час у межах шуму.
+- `9763e1e` P3-6t: `step_layer` closure + layer-outer префіл (`RUSTY_BATCH_PREFILL=1`, ідентичний вивід, 141 -> 131 s).
+- `fce7bb7` P3-6u: QSA indexer + вибір блоків у greedy; indexer_score збігається з oracle на 0.15-0.21%.
+- `9bb6d3f` P3-6v: видалено застарілий `qwen4-forward1` (-292 рядки), tidy hc-коментар, NEXT на HEAD.
+- Гейт: fmt, strict clippy, 299 тестів, обидва oracle parity-тести; kit-гейти GSV: rules/mirrors/sync/eco green, loc 99.57%.
