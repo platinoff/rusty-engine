@@ -885,21 +885,22 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         )
     });
 
-    // Expert weight LRU (gate/up/down triple per (layer, expert)). Routing is concentrated
+    // Expert weight cache (LFU with LRU tie-break, gate/up/down triple per (layer, expert)). Routing is concentrated
     // per layer, so the cache is capped PER LAYER - a global LRU thrashes because the 39
     // other layers evict a layer's own experts between two tokens. Off by default;
     // RUSTY_EXPERT_CACHE_PER_LAYER sets the cap (memory = K*40*3*expert_bytes).
-    // Measured (France, 7 tokens): K=16 (1.13 GiB) 140 -> 120 s, 40% hit; K=8 (566 MiB)
-    // 132 s, 24%. Offline frequency over the same traces suggests ~98% for an LFU at
-    // K=16, so a frequency policy could do better than LRU.
+    // Measured (France, 7 tokens, LFU+LRU): K=8 (566 MiB) ~25% hit, K=16 (1.13 GiB)
+    // ~40% hit; wall time 120-140 s across runs is within noise (~10%), so the cache
+    // is a marginal win at best. Offline frequency over the same traces suggests the
+    // routing ceiling is much higher - the gap is online estimation, not routing.
     let expert_cache_k: usize = std::env::var("RUSTY_EXPERT_CACHE_PER_LAYER")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let expert_bytes = (512 * n_embd / 256) * 144;
-    // (last-use tick, gate, up, down) weight bytes for one expert.
-    type ExpertTriple = (u64, Vec<u8>, Vec<u8>, Vec<u8>);
-    let mut expert_cache: HashMap<(usize, usize), ExpertTriple> = HashMap::new();
+    // (last-use tick, use count, gate, up, down) weight bytes for one expert.
+    type ExpertEntry = (u64, u32, Vec<u8>, Vec<u8>, Vec<u8>);
+    let mut expert_cache: HashMap<(usize, usize), ExpertEntry> = HashMap::new();
     let mut expert_cache_hits = 0usize;
     let mut expert_cache_misses = 0usize;
     let mut expert_cache_tick = 0u64;
@@ -907,8 +908,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         |layer: usize, e: usize, names: [&str; 3]| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
             expert_cache_tick += 1;
             let key = (layer, e);
-            if let Some((stamp, g, u, d)) = expert_cache.get_mut(&key) {
+            if let Some((stamp, count, g, u, d)) = expert_cache.get_mut(&key) {
                 *stamp = expert_cache_tick;
+                *count += 1;
                 expert_cache_hits += 1;
                 return (g.clone(), u.clone(), d.clone());
             }
@@ -923,10 +925,15 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     if n_layer < expert_cache_k {
                         break;
                     }
+                    // LFU first (a frequently routed expert stays), LRU on ties.
                     let victim = expert_cache
                         .iter()
                         .filter(|((l, _), _)| *l == layer)
-                        .min_by_key(|(_, (s, _, _, _))| *s)
+                        .min_by(|a, b| {
+                            let (_, (sa, ca, _, _, _)) = a;
+                            let (_, (sb, cb, _, _, _)) = b;
+                            ca.cmp(cb).then(sa.cmp(sb))
+                        })
                         .map(|(k, _)| *k);
                     match victim {
                         Some(v) => {
@@ -935,7 +942,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         None => break,
                     }
                 }
-                expert_cache.insert(key, (expert_cache_tick, g.clone(), u.clone(), d.clone()));
+                expert_cache.insert(key, (expert_cache_tick, 1, g.clone(), u.clone(), d.clone()));
             }
             (g, u, d)
         };
