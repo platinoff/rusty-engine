@@ -789,6 +789,13 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         file.read_exact(&mut buf).unwrap();
         buf
     };
+    // Per-tensor cache budget (MiB): small tensors stay resident across tokens.
+    // 4 MiB default keeps the 7.4 GiB node safe; raise on a box with free RAM.
+    let cache_limit: usize = std::env::var("RUSTY_WEIGHT_CACHE_MB")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|m| m * 1024 * 1024)
+        .unwrap_or(4 * 1024 * 1024);
     let cache: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
     let read_bytes = |name: &str| -> Vec<u8> {
         if let Some(v) = cache.borrow().get(name) {
@@ -806,7 +813,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             || name.contains("ffn_down_exps")
             || name == TN_TOKEN_EMBD
             || name == "output.weight"
-            || bytes.len() > 4 * 1024 * 1024; // keep cache small for 7.4GB node
+            || bytes.len() > cache_limit;
         if !skip {
             cache.borrow_mut().insert(name.to_string(), bytes.clone());
         }
@@ -985,8 +992,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             let attn_linear = match kind {
                 Qwen4ExpLayerKind::Recurrent => {
                     let qkv_bytes = read_bytes(&tn_attn_qkv_gate(layer));
-                    let qkv_out =
-                        rusty_engine::kernel::matvec_q8_0(&qkv_bytes, 12288, n_embd, &mixed);
+                    let qkv_out = rusty_engine::kernel::matvec_q8_0_dispatch(
+                        &qkv_bytes, 12288, n_embd, &mixed,
+                    );
                     let (qkv_mixed, z) =
                         rusty_engine::qwen4exp::split_qkvz(&qkv_out, 8192, 4096, 1);
                     cb_dump(pos, layer, "linear_attn_qkvz", &qkv_out);
@@ -1101,7 +1109,8 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     }
                     cb_dump(pos, layer, "final_output", &gated);
                     let ssm_out = read_bytes(&tn_ssm_out(layer));
-                    let out = rusty_engine::kernel::matvec_q8_0(&ssm_out, n_embd, 4096, &gated);
+                    let out =
+                        rusty_engine::kernel::matvec_q8_0_dispatch(&ssm_out, n_embd, 4096, &gated);
                     cb_dump(pos, layer, "linear_attn_out", &out);
                     out
                 }
@@ -1110,9 +1119,12 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     let k_w = read_bytes(&tn_attn_k(layer));
                     let v_w = read_bytes(&tn_attn_v(layer));
                     let o_w = read_bytes(&tn_attn_output(layer));
-                    let q_full = rusty_engine::kernel::matvec_q8_0(&q_w, 8192, n_embd, &mixed);
-                    let k_cur = rusty_engine::kernel::matvec_q8_0(&k_w, 512, n_embd, &mixed);
-                    let v_cur = rusty_engine::kernel::matvec_q8_0(&v_w, 512, n_embd, &mixed);
+                    let q_full =
+                        rusty_engine::kernel::matvec_q8_0_dispatch(&q_w, 8192, n_embd, &mixed);
+                    let k_cur =
+                        rusty_engine::kernel::matvec_q8_0_dispatch(&k_w, 512, n_embd, &mixed);
+                    let v_cur =
+                        rusty_engine::kernel::matvec_q8_0_dispatch(&v_w, 512, n_embd, &mixed);
                     let qn_w = read_f32(&tn_attn_q_norm(layer));
                     let kn_w = read_f32(&tn_attn_k_norm(layer));
                     // norm k + RoPE
@@ -1187,7 +1199,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                             attn_out[h * 256 + i] = acc * gate[i];
                         }
                     }
-                    rusty_engine::kernel::matvec_q8_0(&o_w, n_embd, 4096, &attn_out)
+                    rusty_engine::kernel::matvec_q8_0_dispatch(&o_w, n_embd, 4096, &attn_out)
                 }
             };
             residual =
@@ -1205,8 +1217,8 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             let gate_w = read_bytes(&tn_ffn_gate_shexp(layer));
             let up_w = read_bytes(&tn_ffn_up_shexp(layer));
             let down_w = read_bytes(&tn_ffn_down_shexp(layer));
-            let gv = rusty_engine::kernel::matvec_q8_0(&gate_w, 512, n_embd, &mixed_f);
-            let uv = rusty_engine::kernel::matvec_q8_0(&up_w, 512, n_embd, &mixed_f);
+            let gv = rusty_engine::kernel::matvec_q8_0_dispatch(&gate_w, 512, n_embd, &mixed_f);
+            let uv = rusty_engine::kernel::matvec_q8_0_dispatch(&up_w, 512, n_embd, &mixed_f);
             let mut hidden = vec![0.0f32; 512];
             for i in 0..512 {
                 let silu = gv[i] / (1.0 + (-gv[i]).exp());
@@ -1215,7 +1227,8 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             cb_dump(pos, layer, "ffn_gate", &gv);
             cb_dump(pos, layer, "ffn_up", &uv);
             cb_dump(pos, layer, "ffn_swiglu", &hidden);
-            let shexp_out = rusty_engine::kernel::matvec_q8_0(&down_w, n_embd, 512, &hidden);
+            let shexp_out =
+                rusty_engine::kernel::matvec_q8_0_dispatch(&down_w, n_embd, 512, &hidden);
             cb_dump(pos, layer, "ffn_shexp", &shexp_out);
             let gate_inp = read_f32(&tn_ffn_gate_inp(layer));
             let mut rlogits = vec![0.0f32; 256];
@@ -1297,7 +1310,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             .find(|t| t.name == "output.weight")
             .unwrap();
         let vocab = out_t.dims[1];
-        let logits = rusty_engine::kernel::matvec_q8_0(&out_w, vocab, n_embd, &hidden_out);
+        let logits = rusty_engine::kernel::matvec_q8_0_dispatch(&out_w, vocab, n_embd, &hidden_out);
         let mut top: Vec<(usize, f32)> = logits.iter().cloned().enumerate().collect();
         top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
         let next = top[0].0 as u32;

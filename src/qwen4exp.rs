@@ -313,7 +313,7 @@ fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
     let q8_bytes = (m * n / 32) * 34;
     let bf16_bytes = m * n * 2;
     if w.len() == q8_bytes {
-        return crate::kernel::matvec_q8_0(w, m, n, x);
+        return crate::kernel::matvec_q8_0_dispatch(w, m, n, x);
     }
     if w.len() == bf16_bytes {
         let mut out = vec![0.0f32; m];
