@@ -897,8 +897,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let expert_bytes = (512 * n_embd / 256) * 144;
-    let mut expert_cache: HashMap<(usize, usize), (u64, Vec<u8>, Vec<u8>, Vec<u8>)> =
-        HashMap::new();
+    // (last-use tick, gate, up, down) weight bytes for one expert.
+    type ExpertTriple = (u64, Vec<u8>, Vec<u8>, Vec<u8>);
+    let mut expert_cache: HashMap<(usize, usize), ExpertTriple> = HashMap::new();
     let mut expert_cache_hits = 0usize;
     let mut expert_cache_misses = 0usize;
     let mut expert_cache_tick = 0u64;
