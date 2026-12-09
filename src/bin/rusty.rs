@@ -775,7 +775,10 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     // One open handle per tensor shard; ranges are pread from it instead of re-parsing
     // shard headers on every read (expert ranges are read per layer per token).
     let readers: RefCell<HashMap<String, (std::fs::File, usize)>> = RefCell::new(HashMap::new());
+    let io_stats: RefCell<(u64, std::time::Duration)> =
+        RefCell::new((0, std::time::Duration::ZERO));
     let read_range = |name: &str, off: usize, len: usize| -> Vec<u8> {
+        let t0 = std::time::Instant::now();
         let mut map = readers.borrow_mut();
         if !map.contains_key(name) {
             let (file, start) =
@@ -787,6 +790,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         file.seek(SeekFrom::Start((*start + off) as u64)).unwrap();
         let mut buf = vec![0u8; len];
         file.read_exact(&mut buf).unwrap();
+        let mut st = io_stats.borrow_mut();
+        st.0 += len as u64;
+        st.1 += t0.elapsed();
         buf
     };
     // Per-tensor cache budget (MiB): small tensors stay resident across tokens.
@@ -878,6 +884,60 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             rusty_engine::quant::dequant(30, &read_bytes(&tn_ple_conv1d(l))).unwrap(),
         )
     });
+
+    // Expert weight LRU (gate/up/down triple per (layer, expert)). Routing is concentrated
+    // per layer, so the cache is capped PER LAYER - a global LRU thrashes because the 39
+    // other layers evict a layer's own experts between two tokens. Off by default;
+    // RUSTY_EXPERT_CACHE_PER_LAYER sets the cap (memory = K*40*3*expert_bytes).
+    // Measured (France, 7 tokens): K=16 (1.13 GiB) 140 -> 120 s, 40% hit; K=8 (566 MiB)
+    // 132 s, 24%. Offline frequency over the same traces suggests ~98% for an LFU at
+    // K=16, so a frequency policy could do better than LRU.
+    let expert_cache_k: usize = std::env::var("RUSTY_EXPERT_CACHE_PER_LAYER")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let expert_bytes = (512 * n_embd / 256) * 144;
+    let mut expert_cache: HashMap<(usize, usize), (u64, Vec<u8>, Vec<u8>, Vec<u8>)> =
+        HashMap::new();
+    let mut expert_cache_hits = 0usize;
+    let mut expert_cache_misses = 0usize;
+    let mut expert_cache_tick = 0u64;
+    let mut expert_triple =
+        |layer: usize, e: usize, names: [&str; 3]| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+            expert_cache_tick += 1;
+            let key = (layer, e);
+            if let Some((stamp, g, u, d)) = expert_cache.get_mut(&key) {
+                *stamp = expert_cache_tick;
+                expert_cache_hits += 1;
+                return (g.clone(), u.clone(), d.clone());
+            }
+            expert_cache_misses += 1;
+            let off = e * expert_bytes;
+            let g = read_range(names[0], off, expert_bytes);
+            let u = read_range(names[1], off, expert_bytes);
+            let d = read_range(names[2], off, expert_bytes);
+            if expert_cache_k > 0 {
+                loop {
+                    let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
+                    if n_layer < expert_cache_k {
+                        break;
+                    }
+                    let victim = expert_cache
+                        .iter()
+                        .filter(|((l, _), _)| *l == layer)
+                        .min_by_key(|(_, (s, _, _, _))| *s)
+                        .map(|(k, _)| *k);
+                    match victim {
+                        Some(v) => {
+                            expert_cache.remove(&v);
+                        }
+                        None => break,
+                    }
+                }
+                expert_cache.insert(key, (expert_cache_tick, g.clone(), u.clone(), d.clone()));
+            }
+            (g, u, d)
+        };
 
     let mut generated: Vec<u32> = Vec::new();
     let total = ids.len() + max_new;
@@ -1285,13 +1345,17 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             if std::env::var_os("RUSTY_ROUTE_LOG").is_some() {
                 eprintln!("route pos={pos} layer={layer} topk={:?}", topk);
             }
-            let expert_bytes = (512 * n_embd / 256) * 144;
             let mut moe_out = vec![0.0f32; n_embd];
             for (j, &e) in topk.iter().enumerate() {
-                let off = e * expert_bytes;
-                let g0 = read_range(&tn_ffn_gate_exps(layer), off, expert_bytes);
-                let u0 = read_range(&tn_ffn_up_exps(layer), off, expert_bytes);
-                let d0 = read_range(&tn_ffn_down_exps(layer), off, expert_bytes);
+                let (g0, u0, d0) = expert_triple(
+                    layer,
+                    e,
+                    [
+                        tn_ffn_gate_exps(layer).as_str(),
+                        tn_ffn_up_exps(layer).as_str(),
+                        tn_ffn_down_exps(layer).as_str(),
+                    ],
+                );
                 let rg = rusty_engine::kernel::matvec_q4_k_dispatch(&g0, 512, n_embd, &mixed_f);
                 let ru = rusty_engine::kernel::matvec_q4_k_dispatch(&u0, 512, n_embd, &mixed_f);
                 let mut rh = vec![0.0f32; 512];
@@ -1377,6 +1441,14 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 break;
             }
         }
+    }
+    if std::env::var_os("RUSTY_IO_STATS").is_some() {
+        let st = io_stats.borrow();
+        eprintln!("io: {} bytes read in {:?}", st.0, st.1);
+        eprintln!(
+            "expert cache: hits={} misses={}",
+            expert_cache_hits, expert_cache_misses
+        );
     }
     if let Some(p) = dump_path {
         let mut out = Vec::with_capacity(layer_inp_dump.len() * 4);
