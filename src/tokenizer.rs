@@ -240,18 +240,14 @@ impl Bpe {
     /// else the classic GPT-2 `\p{N}{1,3}` splitter.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
         let mut ids = Vec::new();
-        let qwen2 = matches!(
-            self.meta.pre.as_deref(),
-            Some("qwen2") | Some("qwen35") | Some("qwen4")
-        );
         for segment in split_on_specials(text, &self.specials) {
             match segment {
                 Segment::Special(s) => ids.push(self.specials[&s]),
                 Segment::Text(s) => {
-                    let pieces = if qwen2 {
-                        crate::gpt2::qwen2_pre_split(&s)
-                    } else {
-                        crate::gpt2::gpt2_pre_split(&s)
+                    let pieces = match self.meta.pre.as_deref() {
+                        Some("qwen2") => crate::gpt2::qwen2_pre_split(&s),
+                        Some("qwen35") | Some("qwen4") => crate::gpt2::qwen35_pre_split(&s),
+                        _ => crate::gpt2::gpt2_pre_split(&s),
                     };
                     for piece in pieces {
                         let byte_text = self.encoder.bytes_to_chars(piece.as_bytes());

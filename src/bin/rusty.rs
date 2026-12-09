@@ -2217,10 +2217,12 @@ fn validate(path: &str) {
 fn tokenize_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
     let mut model_path: Option<String> = None;
     let mut prompt: Option<String> = None;
+    let mut tokens: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-m" | "--model" => model_path = args.next(),
             "-p" | "--prompt" => prompt = args.next(),
+            "-t" | "--tokens" => tokens = args.next(),
             other => {
                 eprintln!("rusty tokenize: unknown arg '{other}'");
                 std::process::exit(2);
@@ -2236,6 +2238,7 @@ fn tokenize_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
     };
     let text = match prompt {
         Some(t) => t,
+        None if tokens.is_some() => String::new(),
         None => {
             eprintln!("rusty tokenize: -p <text> is required");
             std::process::exit(2);
@@ -2253,6 +2256,19 @@ fn tokenize_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
     };
     let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&file);
     let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta);
+    if let Some(list) = tokens {
+        let ids: Vec<u32> = list
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        for &id in &ids {
+            let text = bpe.meta().token_text(id).unwrap_or("");
+            let hex: String = text.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            eprintln!("  {id} -> {hex} | {text:?}");
+        }
+        println!("{:?}", bpe.decode(&ids));
+        std::process::exit(0);
+    }
     let ids = match bpe.encode(&text) {
         Ok(v) => v,
         Err(e) => {
@@ -2267,6 +2283,11 @@ fn tokenize_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
             .collect::<Vec<_>>()
             .join(",")
     );
+    for &id in &ids {
+        let text = bpe.meta().token_text(id).unwrap_or("");
+        let hex: String = text.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        eprintln!("  {id} -> {hex}");
+    }
     std::process::exit(0);
 }
 
