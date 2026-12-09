@@ -855,6 +855,10 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                                                                               // full-attn kv cache per layer: vec of (k[512], v[512]) per position
     let mut kv_k: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
     let mut kv_v: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
+    // QSA indexer state per full-attn layer: raw indexer keys per cell and the
+    // pooled key of each completed 4-cell block (pooling precedes norm + RoPE).
+    let mut idx_k_raw: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
+    let mut idx_pooled: Vec<Vec<Vec<f32>>> = vec![Vec::new(); layers];
 
     // PLE (per-layer n-gram embedding) on its single recurrent layer.
     let cfg = rusty_engine::model::ModelConfig::from_file(&f).unwrap();
@@ -1213,6 +1217,101 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 cb_dump(pos, layer, "Vcur", &v_cur);
                 kv_k[layer].push(k_normed);
                 kv_v[layer].push(v_cur.clone());
+
+                // QSA indexer: pool raw indexer keys per 4-cell block (norm + RoPE at
+                // the block's first member), score with the rotated query, keep the
+                // top blocks. Short contexts select every block, so the mask is
+                // all-ones and attention is unchanged.
+                let idx_dim = 128usize;
+                let idx_k_norm = read_f32(&tn_indexer_k_norm(layer));
+                let idx_q_norm = read_f32(&tn_indexer_q_norm(layer));
+                let k_raw = rusty_engine::qwen4exp::matvec_auto(
+                    &read_bytes(&tn_indexer_k_proj(layer)),
+                    idx_dim,
+                    n_embd,
+                    &mixed,
+                );
+                idx_k_raw[layer].push(k_raw.clone());
+                let n_cells = idx_k_raw[layer].len();
+                if n_cells % 4 == 0 {
+                    let block = n_cells / 4 - 1;
+                    let mut pooled = vec![0.0f32; idx_dim];
+                    for m in 0..4 {
+                        for i in 0..idx_dim {
+                            pooled[i] += idx_k_raw[layer][block * 4 + m][i];
+                        }
+                    }
+                    for v in pooled.iter_mut() {
+                        *v *= 0.25;
+                    }
+                    let ss: f32 = pooled.iter().map(|v| v * v).sum();
+                    let inv = 1.0 / ((ss / idx_dim as f32) + 1e-6).sqrt();
+                    for (v, w) in pooled.iter_mut().zip(&idx_k_norm) {
+                        *v *= inv * w;
+                    }
+                    rusty_engine::qwen4exp::rope_neox_inplace(
+                        &mut pooled,
+                        64,
+                        block * 4,
+                        10_000_000.0,
+                        Some(&[11, 11, 10, 0]),
+                    );
+                    idx_pooled[layer].push(pooled);
+                }
+                let q_all = rusty_engine::qwen4exp::matvec_auto(
+                    &read_bytes(&tn_indexer_q_proj(layer)),
+                    4 * idx_dim,
+                    n_embd,
+                    &mixed,
+                );
+                let mut idx_q = vec![0.0f32; 4 * idx_dim];
+                for h in 0..4 {
+                    let base = h * idx_dim;
+                    let mut ss = 0.0f32;
+                    for i in 0..idx_dim {
+                        ss += q_all[base + i] * q_all[base + i];
+                    }
+                    let inv = 1.0 / ((ss / idx_dim as f32) + 1e-6).sqrt();
+                    for i in 0..idx_dim {
+                        idx_q[base + i] = q_all[base + i] * inv * idx_q_norm[i];
+                    }
+                    rusty_engine::qwen4exp::rope_neox_inplace(
+                        &mut idx_q[base..base + idx_dim],
+                        64,
+                        pos,
+                        10_000_000.0,
+                        Some(&[11, 11, 10, 0]),
+                    );
+                }
+                cb_dump(pos, layer, "indexer_q", &idx_q);
+                cb_dump(pos, layer, "indexer_k_raw", &k_raw);
+                let n_visible = idx_pooled[layer].len();
+                let mut idx_scores = vec![f32::NEG_INFINITY; n_visible];
+                for (p, slot) in idx_scores.iter_mut().enumerate() {
+                    let mut sc = 0.0f32;
+                    for h in 0..4 {
+                        let mut dot = 0.0f32;
+                        for i in 0..idx_dim {
+                            dot += idx_q[h * idx_dim + i] * idx_pooled[layer][p][i];
+                        }
+                        sc += dot.max(0.0);
+                    }
+                    *slot = sc / (idx_dim as f32).sqrt();
+                }
+                cb_dump(pos, layer, "indexer_score", &idx_scores);
+                let mut order: Vec<usize> = (0..n_visible).collect();
+                order.sort_by(|&a, &b| idx_scores[b].partial_cmp(&idx_scores[a]).unwrap());
+                order.truncate((2048 / 4).min(n_visible));
+                let mut cell_mask = vec![false; n_cells];
+                for &p in &order {
+                    for m in 0..4 {
+                        cell_mask[p * 4 + m] = true;
+                    }
+                }
+                for m in cell_mask.iter_mut().skip((n_cells / 4) * 4) {
+                    *m = true;
+                }
+
                 let mut attn_out = vec![0.0f32; 4096];
                 let mut q_normed_all = vec![0.0f32; 4096];
                 let mut q_roped_all = vec![0.0f32; 4096];
@@ -1245,9 +1344,13 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         gate_sig_all[h * 256 + i] = gate[i];
                     }
                     let kv = h / 8;
-                    // attention over cached positions (dot-product scaled)
+                    // attention over the QSA-selected cells (dot-product scaled)
                     let mut scores = Vec::with_capacity(kv_k[layer].len());
-                    for entry in kv_k[layer].iter() {
+                    for (tpos, entry) in kv_k[layer].iter().enumerate() {
+                        if !cell_mask[tpos] {
+                            scores.push(f32::NEG_INFINITY);
+                            continue;
+                        }
                         let mut dot = 0.0f32;
                         let kk = &entry[kv * 256..(kv + 1) * 256];
                         for i in 0..256 {
@@ -1264,6 +1367,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     for i in 0..256 {
                         let mut acc = 0.0f32;
                         for tpos in 0..kv_v[layer].len() {
+                            if !cell_mask[tpos] {
+                                continue;
+                            }
                             acc += exps[tpos] * kv_v[layer][tpos][kv * 256 + i];
                         }
                         pregate[h * 256 + i] = acc;
@@ -2198,7 +2304,10 @@ fn qwen4_layer(path: &str, layer_s: &str) {
     println!("layer={layer} kind={:?}", kind);
     if std::env::var_os("RUSTY_PLE_RAW").is_some() {
         for t in &f.tensors {
-            if t.name.contains("per_layer") || t.name.ends_with(".scale") {
+            if t.name.contains("per_layer")
+                || t.name.contains("indexer")
+                || t.name.ends_with(".scale")
+            {
                 println!("TEN {} type={:?} dims={:?}", t.name, t.ggml_type, t.dims);
             }
         }

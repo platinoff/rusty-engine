@@ -309,7 +309,8 @@ pub fn gated_delta_net_1tok(
     (out, st)
 }
 
-fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
+/// Matvec over Q8_0 or BF16 weight bytes (the two dtypes the qwen4 dense path uses).
+pub fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
     let q8_bytes = (m * n / 32) * 34;
     let bf16_bytes = m * n * 2;
     if w.len() == q8_bytes {

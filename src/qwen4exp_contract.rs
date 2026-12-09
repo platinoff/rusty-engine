@@ -217,6 +217,22 @@ pub fn tn_ffn_down_shexp(layer: usize) -> String {
 }
 
 // PLE tensors
+pub fn tn_indexer_q_proj(layer: usize) -> String {
+    tn_blk(layer, "indexer.q_proj.weight")
+}
+
+pub fn tn_indexer_k_proj(layer: usize) -> String {
+    tn_blk(layer, "indexer.k_proj.weight")
+}
+
+pub fn tn_indexer_q_norm(layer: usize) -> String {
+    tn_blk(layer, "indexer.q_norm.weight")
+}
+
+pub fn tn_indexer_k_norm(layer: usize) -> String {
+    tn_blk(layer, "indexer.k_norm.weight")
+}
+
 pub fn tn_ple_key(layer: usize) -> String {
     tn_blk(layer, "ple_key.weight")
 }
