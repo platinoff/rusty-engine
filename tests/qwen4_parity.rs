@@ -55,3 +55,36 @@ fn greedy_top5_matches_llama_cpp_oracle() {
         "line={line}"
     );
 }
+
+#[test]
+#[ignore = "needs the 30 GB Qwen4 split GGUF; run with --release --ignored"]
+fn greedy_sequence_matches_llama_cpp_oracle() {
+    if !std::path::Path::new(MODEL).exists() {
+        eprintln!("skip: {MODEL} not present");
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_rusty"))
+        .args(["qwen4-greedy", MODEL, "2+2=", "8", "40"])
+        .output()
+        .expect("run rusty qwen4-greedy");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let gen: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.contains("gen pos="))
+        .map(|l| {
+            l.split("next=")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+        })
+        .collect();
+    // Oracle anchor: llama.cpp greedy continuation of "2+2=" (8 tokens).
+    assert_eq!(
+        gen,
+        ["20", "364", "2663", "314", "220", "17", "321", "220"],
+        "stdout={stdout}"
+    );
+}
