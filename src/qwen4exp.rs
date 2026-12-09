@@ -346,3 +346,29 @@ pub fn hc_mix_1tok(
     for v in mixed.iter_mut() { *v *= inv_hc; }
     (mixed, inject)
 }
+
+/// HC mix for output head (no inject). Returns mixed[n_embd].
+pub fn hc_mix_1tok_noinject(
+    x: &[f32], norm_w: &[f32], down_w: &[u8], up_w: &[u8],
+    n_embd: usize, hc: usize, hc_lr: usize,
+) -> Vec<f32> {
+    let hc_dim = n_embd * hc;
+    let mut xn = vec![0.0f32; hc_dim];
+    for c in 0..hc {
+        let mut ss = 0.0f32;
+        for i in 0..n_embd { let v = x[c*n_embd+i]; ss += v*v; }
+        let inv = 1.0 / ((ss / n_embd as f32) + 1e-6).sqrt();
+        for i in 0..n_embd { let idx = c*n_embd+i; xn[idx] = x[idx] * inv * norm_w[idx]; }
+    }
+    let mut lo = matvec_auto(down_w, hc_lr, hc_dim, &xn);
+    let inv_hc = 1.0 / hc as f32;
+    for v in lo.iter_mut() { *v = (*v * inv_hc) / (1.0 + (-(*v * inv_hc)).exp()); } // scale then silu? wait
+    // source: lo = silu(scale(mm(down,xn), 1/hc))
+    let gate = matvec_auto(up_w, hc_dim, hc_lr, &lo);
+    let mut gated = vec![0.0f32; hc_dim];
+    for i in 0..hc_dim { gated[i] = xn[i] * (1.0/(1.0+(-gate[i]).exp())); }
+    let mut mixed = vec![0.0f32; n_embd];
+    for c in 0..hc { for i in 0..n_embd { mixed[i] += gated[c*n_embd+i]; } }
+    for v in mixed.iter_mut() { *v *= inv_hc; }
+    mixed
+}

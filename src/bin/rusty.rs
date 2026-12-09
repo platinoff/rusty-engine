@@ -863,17 +863,12 @@ fn qwen4_forward1(path: &str, token_id: usize, max_layers: usize) {
         eprintln!("layer {layer} {:?} residual_norm={rnorm}", kind);
     }
 
-    // output: use first HC stream as hidden (simple smoke) then output.weight lm_head
-    let mut hidden_out = residual[0..n_embd].to_vec();
-    // try output HC norm if present
-    if let Ok(ohn) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_f32("output_hc_norm.weight"))) {
-        // apply simple RMS norm on first stream
-        let mut ss=0.0f32; for &v in &hidden_out { ss+=v*v; } let inv=1.0/((ss/n_embd as f32)+1e-6).sqrt();
-        for i in 0..n_embd { hidden_out[i]=hidden_out[i]*inv*ohn[i]; }
-    }
-    // lm_head
+    // output: proper HC mix (no inject) + lm_head
+    let ohn = read_f32("output_hc_norm.weight");
+    let ohd = read_bytes("output_hc_down.weight");
+    let ohu = read_bytes("output_hc_up.weight");
+    let hidden_out = rusty_engine::qwen4exp::hc_mix_1tok_noinject(&residual, &ohn, &ohd, &ohu, n_embd, 4, 256);
     let out_w = read_bytes("output.weight");
-    // output.weight is likely Q8_0 [n_embd, vocab]
     let out_t = f.tensors.iter().find(|t| t.name=="output.weight").unwrap();
     let vocab = out_t.dims[1];
     eprintln!("lm_head vocab={vocab} n_embd={n_embd}");
