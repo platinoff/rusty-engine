@@ -846,9 +846,11 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     let v_cur = rusty_engine::kernel::matvec_q8_0(&v_w, 512, n_embd, &mixed);
                     let qn_w = read_f32(&tn_attn_q_norm(layer));
                     let kn_w = read_f32(&tn_attn_k_norm(layer));
-                    // norm k
+                    // norm k + RoPE
                     let mut k_normed = vec![0.0f32; 512];
-                    for h in 0..2 { let base=h*256; let mut ss=0.0f32; for i in 0..256{let v=k_cur[base+i]; ss+=v*v;} let inv=1.0/((ss/256.0)+1e-6).sqrt(); for i in 0..256 { k_normed[base+i]=k_cur[base+i]*inv*kn_w[i]; } }
+                    for h in 0..2 { let base=h*256; let mut ss=0.0f32; for i in 0..256{let v=k_cur[base+i]; ss+=v*v;} let inv=1.0/((ss/256.0)+1e-6).sqrt(); for i in 0..256 { k_normed[base+i]=k_cur[base+i]*inv*kn_w[i]; }
+                        rusty_engine::qwen4exp::rope_neox_inplace(&mut k_normed[base..base+256], 64, pos, 10_000_000.0, Some(&[11,11,10,0]));
+                    }
                     kv_k[layer].push(k_normed);
                     kv_v[layer].push(v_cur.clone());
                     let mut attn_out = vec![0.0f32; 4096];
@@ -857,9 +859,10 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         let mut qh = [0.0f32; 256];
                         let mut ss=0.0f32; for i in 0..256{let v=q_full[base+i]; ss+=v*v;} let inv=1.0/((ss/256.0)+1e-6).sqrt();
                         for i in 0..256 { qh[i]=q_full[base+i]*inv*qn_w[i]; }
+                        rusty_engine::qwen4exp::rope_neox_inplace(&mut qh, 64, pos, 10_000_000.0, Some(&[11,11,10,0]));
                         let mut gate = [0.0f32;256]; for i in 0..256 { gate[i]=1.0/(1.0+(-q_full[base+256+i]).exp()); }
                         let kv = h / 8;
-                        // attention over cached positions (no RoPE, dot-product scaled)
+                        // attention over cached positions (dot-product scaled)
                         let mut scores = Vec::with_capacity(kv_k[layer].len());
                         for tpos in 0..kv_k[layer].len() {
                             let mut dot=0.0f32; let kk=&kv_k[layer][tpos][kv*256..(kv+1)*256];

@@ -372,3 +372,29 @@ pub fn hc_mix_1tok_noinject(
     for v in mixed.iter_mut() { *v *= inv_hc; }
     mixed
 }
+
+/// Neox-style RoPE for one head (n_rot dims rotated, rest unchanged).
+/// For mrope text-only, all position components are the same => plain RoPE.
+/// sections: [s0,s1,s2,s3] pair counts (sum*2 == n_rot) for mrope; pass None for plain.
+pub fn rope_neox_inplace(x: &mut [f32], n_rot: usize, pos: usize, freq_base: f32, sections: Option<&[usize;4]>) {
+    let half = n_rot / 2;
+    for i in 0..half {
+        let freq = 1.0f32 / freq_base.powf((2 * i) as f32 / n_rot as f32);
+        let p = if let Some(sec) = sections {
+            // mrope: determine which section this pair belongs to
+            let mut acc = 0usize;
+            let mut psel = pos;
+            for (si, &s) in sec.iter().enumerate() {
+                if i < acc + s { psel = pos; let _ = si; break; } // text-only: all same
+                acc += s;
+            }
+            psel
+        } else { pos } as f32;
+        let angle = p * freq;
+        let (s, c) = angle.sin_cos();
+        let x0 = x[i];
+        let x1 = x[i + half];
+        x[i] = x0 * c - x1 * s;
+        x[i + half] = x1 * c + x0 * s;
+    }
+}
