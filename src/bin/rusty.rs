@@ -744,12 +744,21 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     if ids.is_empty() { ids.push(0); }
     eprintln!("prompt tokens: {:?}", ids);
 
-    let read_f32 = |name: &str| -> Vec<f32> {
-        let bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap();
-        bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0],b[1],b[2],b[3]])).collect()
-    };
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    let cache: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
     let read_bytes = |name: &str| -> Vec<u8> {
-        rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap()
+        if let Some(v) = cache.borrow().get(name) { return v.clone(); }
+        let bytes = rusty_engine::gguf::read_tensor_bytes_split(std::path::Path::new(path), &f, name).unwrap();
+        let skip = name.contains("ffn_gate_exps") || name.contains("ffn_up_exps") || name.contains("ffn_down_exps")
+            || name == TN_TOKEN_EMBD || name == "output.weight"
+            || bytes.len() > 4 * 1024 * 1024; // keep cache small for 7.4GB node
+        if !skip { cache.borrow_mut().insert(name.to_string(), bytes.clone()); }
+        bytes
+    };
+    let read_f32 = |name: &str| -> Vec<f32> {
+        let bytes = read_bytes(name);
+        bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0],b[1],b[2],b[3]])).collect()
     };
     let emb = f.tensors.iter().find(|t| t.name == TN_TOKEN_EMBD).unwrap();
     let n_embd = emb.dims[0];
