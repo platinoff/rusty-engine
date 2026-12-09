@@ -856,8 +856,13 @@ fn qwen4_forward1(path: &str, token_id: usize, max_layers: usize) {
             let rout = rusty_engine::kernel::matvec_q4_k_dispatch(&d0, n_embd, 512, &rh);
             for i in 0..n_embd { moe_out[i] += wts[j]*rout[i]; }
         }
+        // shared expert gate: sigmoid(dot(ffn_gate_inp_shexp, mixed_f))
+        let shexp_gate_w = read_f32(&tn_ffn_gate_inp_shexp(layer));
+        let mut shexp_gate = 0.0f32;
+        for i in 0..n_embd { shexp_gate += shexp_gate_w[i] * mixed_f[i]; }
+        shexp_gate = 1.0 / (1.0 + (-shexp_gate).exp());
         let mut ffn_out = moe_out;
-        for i in 0..n_embd { ffn_out[i] += shexp_out[i]; }
+        for i in 0..n_embd { ffn_out[i] += shexp_out[i] * shexp_gate; }
         residual = rusty_engine::qwen4exp::hc_combine(&residual, &ffn_out, &inject_f, n_embd, 4, 1);
         let rnorm = residual.iter().map(|x|x*x).sum::<f32>().sqrt();
         eprintln!("layer {layer} {:?} residual_norm={rnorm}", kind);
