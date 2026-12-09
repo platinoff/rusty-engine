@@ -1138,3 +1138,20 @@ fingerprint + `moe_parity` (3) + `dense_runner_loads_real_qwen` **ok** (greedy-�
 - `61bb0ba` PH-1204 plumbing: `runner35::{step_hidden,step_embedding,prefill_embeddings}` (embedding lookup bypass, позиції/GDN/KV state як у `step`), `TextRunner35.vision_prefix` + `set_vision_prefix` (width/finite guard), CLI `rusty run|serve --vision-prefix <f32>`, `textgen::load_vision_prefix()` (`gsv.vision-prefix.v1` LE f32, unit `vision_prefix_file_chunks_and_validates`), state-cache bypass коли prefix присутній.
 - GSV експортує `vision_prefix_1024.f32` + manifest; **чесно:** механізм працює (prefix змінює генерацію; zero-вектор зв'язний, 1-блоковий вироджений), повний 1024-dim vision-вектор ще в GSV (checkpoint 18/27, automation `aut_20e65ced2001Kt1aKXZ0aZaSpk`); **жодного image→answer/quality-твердження**.
 - Гейт: `cargo xtask check` green. Open: PH-1204 (повний пайплайн), PH-1205 (multimodal serve), G13 (GDN-perf).
+
+### Продовження 35 - 2026-12-09: Qwen4 PLE + per-head GDN L2 (oracle-validated, P3-6j)
+
+- 6d6c314 feat(qwen4): PLE module wiring + per-head GDN L2 norm (P3-6j). Clean/pushed.
+- **PLE** (per-layer n-gram embedding, layer 1) тепер у greedy: IQ4_NL gather 16x128 з per_layer_token_embd, n-gram hash, grouped RMSNorm, signed-sqrt gate, dilated causal conv з історією, SiLU - перед першим HC mix шару. Метадані: ple.layer_multipliers = arr[u64,3], embedding_length_per_layer_input = 128; per_layer_token_embd.scale у цьому файлі відсутній (no-op).
+- **GDN q/k L2-норм per head** (uild_gdn_l2_norm, models.h:14-18; n = ne0 = 128), не на весь 2048-вектор.
+- **Oracle на цьому боксі:** чистий C++ бінарник проти llama.cpp static libs (UCRT64 g++ 15.1, GGML_OPENMP=OFF), mmap + use_extra_bufts=false, cb_eval-дампи, llama_set_embeddings_layer_inp. Rust llama-rs oracle падає в MinGW pthread_once (гібридний лінк) - не використовувати. Репро-джерела: S:/rust/GSV/target/live/{oracle.cpp,build_oracle.sh,cmp_ops.cpp,diff_layers.cpp}.
+- **Докази (numerics-only):** проміжні тензори шару 0 (hc_mixed, linear_attn_qkvz, conv_output_silu, q/k_conv_predelta, ttn_output, linear_attn_out, fn_moe_*, fn_shexp, fn_out) - ~0.5-2 
+### Продовження 35 - 2026-12-09: Qwen4 PLE + per-head GDN L2 (oracle-validated, P3-6j)
+
+- `6d6c314` feat(qwen4): PLE module wiring + per-head GDN L2 norm (P3-6j). Clean/pushed.
+- **PLE** (per-layer n-gram embedding, layer 1) тепер у greedy: IQ4_NL gather 16x128 з `per_layer_token_embd`, n-gram hash, grouped RMSNorm, signed-sqrt gate, dilated causal conv з історією, SiLU - перед першим HC mix шару. Метадані: `ple.layer_multipliers` = arr[u64,3], `embedding_length_per_layer_input` = 128; `per_layer_token_embd.scale` у цьому файлі відсутній (no-op).
+- **GDN q/k L2-норм per head** (`build_gdn_l2_norm`, models.h:14-18; n = ne0 = 128), не на весь 2048-вектор.
+- **Oracle на цьому боксі:** чистий C++ бінарник проти llama.cpp static libs (UCRT64 g++ 15.1, GGML_OPENMP=OFF), mmap + use_extra_bufts=false, cb_eval-дампи, `llama_set_embeddings_layer_inp`. Rust llama-rs oracle падає в MinGW pthread_once (гібридний лінк) - не використовувати. Репро-джерела: `S:/rust/GSV/target/live/{oracle.cpp,build_oracle.sh,cmp_ops.cpp,diff_layers.cpp}`.
+- **Докази (numerics-only):** проміжні тензори шару 0 (`hc_mixed`, `linear_attn_qkvz`, `conv_output_silu`, `q/k_conv_predelta`, `attn_output`, `linear_attn_out`, `ffn_moe_*`, `ffn_shexp`, `ffn_out`) - ~0.5-2 % від oracle (q8_1 активаційна квантизація llama.cpp; наш шлях точніший f32); residual-стріми per-layer ~0.5 % до шару 15; greedy `The capital of France is` -> ` Paris. The capital`, top-5 порядок ідентичний oracle.
+- **Відкрито:** QSA-вибір для довгих контекстів не реалізовано (для <2048 клітинок dense == QSA); швидкість; точна парність q8_1 опційна.
+- Гейт: fmt ok, clippy 0, `cargo test` 0 failed, `cargo xtask check` green.

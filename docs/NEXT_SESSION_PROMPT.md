@@ -1,6 +1,31 @@
 # NEXT_SESSION_PROMPT — rusty-engine
 
-## Сталий стан (2026-11-28) — почати звідси
+## Сталий стан (2026-12-09) — почати звідси
+
+- **HEAD `6d6c314`** (`P3-6j`: PLE + per-head GDN L2 + oracle-validated Qwen4 greedy), clean/pushed.
+  Попередній Qwen4-зріз: `6b459c2` (P3-6i RoPE pos>0).
+- **Qwen4-35B-A3B стрімінг дає справжній текстовий forward** без повного завантаження моделі:
+  `rusty qwen4-greedy` тримає GDN/conv/PLE/KV стан по токенах. `The capital of France is` →
+  ` Paris. The capital`; top-5 збігається з llama.cpp oracle за порядком
+  (`11751, 3750, 1259, 31586, 7201`).
+- **Два кореневі баги закрито:** PLE (n-gram embedding) не застосовувався, а метадані
+  парсилися неправильно (`ple.layer_multipliers` = `arr[u64]`, ширина =
+  `embedding_length_per_layer_input`); GDN q/k L2-норм тепер **per head** (`ne0=128`),
+  а не на весь 2048-вектор.
+- **Oracle-рецепт (працює на цьому боксі):** чистий C++ бінарник проти тих самих llama.cpp
+  static libs (UCRT64 g++ 15.1, OpenMP off), `mmap` + `use_extra_bufts=false`,
+  `cb_eval`-дампи + `llama_set_embeddings_layer_inp`. Rust llama-rs oracle сегфолтиться
+  (нульовий виклик у MinGW `pthread_once`, гібридний лінк) — не витрачати час.
+  Репро: `S:/rust/GSV/target/live/{oracle.cpp,build_oracle.sh,cmp_ops.cpp,diff_layers.cpp}`.
+- **Парність:** проміжні тензори шару 0 і per-layer residual-стріми узгоджуються з oracle до
+  ~0.5 % (різниця = q8_1 квантизація активацій у llama.cpp; наш шлях точніший f32).
+  Numerics-only, без G13/quality claim.
+- **Відкрито:** QSA-вибір для довгих контекстів (>2048 клітинок) у Rusty не реалізований
+  (для коротких dense == QSA); швидкість (~21 s/токен release, CPU); точна парність
+  з llama.cpp (q8_1) опційна.
+- Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати; MSYS2 bash, не PowerShell.
+
+## Архів сталого стану (2026-11-28)
 
 - **HEAD `bc236ac`** (`PH-1202 real mmproj weight binding`), clean/pushed, `origin/main` sync. Попередні кроки цього ж drain'у: `150e991` PH-1205 images wire · `889b668` PH-1204 dense vision prefix · `cf22c08` PH-1203 compressor · `ee3cae8` PH-1202 ViT core · `92e539d` A2 topology · `3bff601` A1 loader.
 - Гейти зелені: fmt `--check`, clippy `--all-targets -D warnings`, повний `cargo test` 0 failed; 2 `#[ignore]` real-mmproj canaries пройдені вручну (79 s); GSV loc-audit 99.68%, sync rev 516.
