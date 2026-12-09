@@ -1155,3 +1155,12 @@ fingerprint + `moe_parity` (3) + `dense_runner_loads_real_qwen` **ok** (greedy-�
 - **Докази (numerics-only):** проміжні тензори шару 0 (`hc_mixed`, `linear_attn_qkvz`, `conv_output_silu`, `q/k_conv_predelta`, `attn_output`, `linear_attn_out`, `ffn_moe_*`, `ffn_shexp`, `ffn_out`) - ~0.5-2 % від oracle (q8_1 активаційна квантизація llama.cpp; наш шлях точніший f32); residual-стріми per-layer ~0.5 % до шару 15; greedy `The capital of France is` -> ` Paris. The capital`, top-5 порядок ідентичний oracle.
 - **Відкрито:** QSA-вибір для довгих контекстів не реалізовано (для <2048 клітинок dense == QSA); швидкість; точна парність q8_1 опційна.
 - Гейт: fmt ok, clippy 0, `cargo test` 0 failed, `cargo xtask check` green.
+
+### Продовження 36 - 2026-12-09: P3-6k..P3-6o (parity anchors + speed)
+
+- `ac4a68f` P3-6k: Q8_0 AVX2 dispatch у Qwen4 greedy та HC mix/PLE; бюджет кешу ваг `RUSTY_WEIGHT_CACHE_MB` (18.7 -> 16.6 s/токен на 64 MiB); `tests/qwen4_parity.rs` (#[ignore]) з France top-5 якорем.
+- `c383a08` P3-6l: qwen35/qwen4 pre-split за regex (пробіли з backtracking, `[\p{L}\p{M}]+`); `rusty tokenize -t <ids>`; перевірено id-for-id проти llama.cpp.
+- `e30dc27` P3-6m: `ORACLE_GEN=N` в oracle; `2+2=` -> `5 for values of 2 and ` збігається 8/8 токенів; другий parity-тест.
+- `58088aa` P3-6n: дампи full-attn шару 3 (Qcur/Kcur/Vcur/gate/pregate/gated/output) - ~0.3-1.5% від oracle, структурних розбіжностей нема.
+- `123be34` P3-6o: mid-prefill без output-head (131 -> 122 s на France 5+2); chat-послідовність збігається з oracle.
+- Гейт: `cargo xtask check` зелений; oracle-джерела в `S:/rust/GSV/target/live/`.
