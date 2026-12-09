@@ -16,7 +16,7 @@ pub enum Qwen4ExpLayerKind {
 
 pub fn layer_kind(layer: usize) -> Qwen4ExpLayerKind {
     // Metadata pattern [T,T,T,F]x10 => layers 3,7,11,...,39 are full-attn.
-    if (layer + 1).is_multiple_of(FULL_ATTN_INTERVAL) {
+    if (layer + 1) % FULL_ATTN_INTERVAL == 0 {
         Qwen4ExpLayerKind::FullAttn
     } else {
         Qwen4ExpLayerKind::Recurrent

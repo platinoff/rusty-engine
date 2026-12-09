@@ -1,6 +1,9 @@
 use rusty_engine::gguf::parse_file;
 use std::path::PathBuf;
 
+/// Qwen4 expert parity anchor: (layer, expert, label, sum, o0, o1, o100, o1024, o2047).
+type Qwen4Anchor<'a> = (usize, usize, &'a str, f64, f64, f64, f64, f64, f64);
+
 fn qwen4_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/models")
 }
@@ -198,7 +201,7 @@ fn qwen4_l0_e208_ffn_parity_anchor() {
 fn qwen4_ffn_parity_anchors_l1_l2_l39() {
     use rusty_engine::quant::dequant;
     use std::io::{Read, Seek, SeekFrom};
-    let cases: &[(usize, usize, &str, f64, f64, f64, f64, f64, f64)] = &[
+    let cases: &[Qwen4Anchor] = &[
         (
             1,
             9,
@@ -287,7 +290,7 @@ fn qwen4_ffn_parity_anchors_l1_l2_l39() {
 fn qwen4_ffn_parity_anchors_l10_l20_l30() {
     use rusty_engine::quant::dequant;
     use std::io::{Read, Seek, SeekFrom};
-    let cases: &[(usize, usize, &str, f64, f64, f64, f64, f64, f64)] = &[
+    let cases: &[Qwen4Anchor] = &[
         (
             10,
             77,
@@ -510,8 +513,8 @@ fn qwen4_hc_mix_real_weight_sanity() {
         .map(|i| ((i as f64) * 0.002).cos() * 0.01)
         .collect();
     let mut combined = x.clone();
-    for s in 0..hc {
-        let w = (1.0 / (1.0 + (-inject[s]).exp())) * 2.0;
+    for (s, inj) in inject.iter().enumerate().take(hc) {
+        let w = (1.0 / (1.0 + (-*inj).exp())) * 2.0;
         let base = s * n_embd;
         for i in 0..n_embd {
             combined[base + i] += block_out[i] * w;
@@ -1168,20 +1171,18 @@ fn qwen4_hc_ple_ssm_tensor_inventory() {
     all.extend(f3.tensors.clone());
 
     for t in &all {
-        if t.name.contains("hc_")
+        if (t.name.contains("hc_")
             || t.name.contains("ple_")
             || t.name.contains("ssm_")
             || t.name.contains("attn_qkv")
             || t.name.contains("attn_q.")
-            || t.name.contains("attn_output")
-        {
-            if t.name.starts_with("blk.0.")
+            || t.name.contains("attn_output"))
+            && (t.name.starts_with("blk.0.")
                 || t.name.starts_with("blk.3.")
                 || t.name.starts_with("output.")
-                || t.name.starts_with("token_embd")
-            {
-                eprintln!("{} dims={:?} type={:?}", t.name, t.dims, t.ggml_type);
-            }
+                || t.name.starts_with("token_embd"))
+        {
+            eprintln!("{} dims={:?} type={:?}", t.name, t.dims, t.ggml_type);
         }
     }
 
@@ -1202,7 +1203,7 @@ fn qwen4_hc_ple_ssm_tensor_inventory() {
     }
 
     // PLE tensors
-    let ple_key = find("blk.0.ple_key.weight");
+    let _ple_key = find("blk.0.ple_key.weight");
     // PLE/SSM/full-attn probes (tolerant: shard2 may hold some)
     for name in [
         "blk.0.ple_key.weight",
@@ -1229,8 +1230,6 @@ fn qwen4_hc_ple_ssm_tensor_inventory() {
     }
 }
 
-#[test]
-#[test]
 #[test]
 #[ignore = "local evidence: reads Qwen4 GGUF tensor metadata from data/models"]
 fn qwen4_required_tensor_presence_contract() {

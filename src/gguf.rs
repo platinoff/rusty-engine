@@ -491,9 +491,31 @@ pub fn read_tensor_bytes(path: &Path, header: &GgufFile, tensor_name: &str) -> i
 }
 
 /// Read tensor bytes from a split GGUF set. Finds the shard that actually owns the tensor.
-pub fn read_tensor_bytes_split(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<Vec<u8>> {
+pub fn read_tensor_bytes_split(
+    path: &Path,
+    header: &GgufFile,
+    tensor_name: &str,
+) -> io::Result<Vec<u8>> {
     let (p, part) = find_split_tensor_part(path, header, tensor_name)?;
     read_tensor_bytes(&p, &part, tensor_name)
+}
+
+/// Open the shard that owns `tensor_name` and return its file handle plus the absolute
+/// start offset of the tensor data. Callers that read many small ranges (e.g. per-token
+/// embedding rows) pread from the handle instead of re-parsing shard headers per read.
+pub fn open_split_tensor(
+    path: &Path,
+    header: &GgufFile,
+    tensor_name: &str,
+) -> io::Result<(File, usize)> {
+    let (p, part) = find_split_tensor_part(path, header, tensor_name)?;
+    let (start, _end) = part.tensor_data_range(tensor_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("tensor {tensor_name} not found or unsized"),
+        )
+    })?;
+    Ok((File::open(p)?, start))
 }
 
 /// Read a byte range within a tensor from split GGUF set.
@@ -506,12 +528,18 @@ pub fn read_tensor_bytes_split_range(
 ) -> io::Result<Vec<u8>> {
     let (p, part) = find_split_tensor_part(path, header, tensor_name)?;
     let (start, end) = part.tensor_data_range(tensor_name).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, format!("tensor {tensor_name} not found"))
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("tensor {tensor_name} not found"),
+        )
     })?;
     let abs = start + rel_off;
     let abs_end = abs + len;
     if abs_end > end {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "range beyond tensor"));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "range beyond tensor",
+        ));
     }
     let mut file = File::open(p)?;
     file.seek(SeekFrom::Start(abs as u64))?;
@@ -520,7 +548,11 @@ pub fn read_tensor_bytes_split_range(
     Ok(buf)
 }
 
-fn find_split_tensor_part(path: &Path, header: &GgufFile, tensor_name: &str) -> io::Result<(std::path::PathBuf, GgufFile)> {
+fn find_split_tensor_part(
+    path: &Path,
+    header: &GgufFile,
+    tensor_name: &str,
+) -> io::Result<(std::path::PathBuf, GgufFile)> {
     let split_count = gguf_usize(header, "split.count").unwrap_or(1);
     if split_count <= 1 {
         return Ok((path.to_path_buf(), header.clone()));
@@ -538,7 +570,10 @@ fn find_split_tensor_part(path: &Path, header: &GgufFile, tensor_name: &str) -> 
             return Ok((p, part));
         }
     }
-    Err(io::Error::new(io::ErrorKind::NotFound, format!("tensor {tensor_name} not found in split shards")))
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("tensor {tensor_name} not found in split shards"),
+    ))
 }
 
 // ───────────────────────── GGUF writer (GASV-C1) ─────────────────────────

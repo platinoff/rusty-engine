@@ -20,16 +20,21 @@ pub fn softplus(x: f32) -> f32 {
 }
 
 /// GGUF-style GDN L2 norm used by qwen4exp:
-/// `scale(rms_norm(x, eps/n), 1/sqrt(n))`, n = x.len().
-pub fn gdn_l2_norm(x: &[f32], eps: f32) -> Vec<f32> {
-    let n = x.len() as f32;
-    if n == 0.0 {
+/// `scale(rms_norm(x, eps/n), 1/sqrt(n))`, applied per contiguous `head_dim` slice
+/// (llama.cpp sees `x` as `[head_dim, n_heads, T]`, so `n = ne0 = head_dim`).
+pub fn gdn_l2_norm(x: &[f32], eps: f32, head_dim: usize) -> Vec<f32> {
+    if head_dim == 0 {
         return Vec::new();
     }
-    let ss = x.iter().map(|v| v * v).sum::<f32>() / n;
-    let inv = 1.0 / (ss + eps / n).sqrt();
+    let n = head_dim as f32;
     let scale = 1.0 / n.sqrt();
-    x.iter().map(|v| v * inv * scale).collect()
+    let mut out = Vec::with_capacity(x.len());
+    for head in x.chunks_exact(head_dim) {
+        let ss = head.iter().map(|v| v * v).sum::<f32>() / n;
+        let inv = 1.0 / (ss + eps / n).sqrt();
+        out.extend(head.iter().map(|v| v * inv * scale));
+    }
+    out
 }
 
 /// Split fused qkvz output [qkv_mixed | z] by rows (row-major, row width = row_width).
@@ -101,7 +106,7 @@ mod tests {
     #[test]
     fn gdn_l2_norm_scales() {
         let x = vec![3.0f32, 4.0];
-        let y = gdn_l2_norm(&x, 1e-6);
+        let y = gdn_l2_norm(&x, 1e-6, 2);
         // rms = sqrt((9+16)/2)=sqrt(12.5), inv=1/sqrt(12.5+eps/2), scale=1/sqrt(2)
         assert_eq!(y.len(), 2);
         let n = 2.0f32;
@@ -116,8 +121,8 @@ mod tests {
         let d = QWEN4_35B_A3B_DIMS;
         let rw = 1usize;
         let mut qkvz = vec![0.0f32; (d.qkv_gate_out_rows() as usize) * rw];
-        for i in 0..qkvz.len() {
-            qkvz[i] = i as f32;
+        for (i, slot) in qkvz.iter_mut().enumerate() {
+            *slot = i as f32;
         }
         let (qkv, z) = split_qkvz(
             &qkvz,
@@ -240,9 +245,17 @@ mod hc_tests {
 /// Minimal 1-token GDN recurrent step (no replay, kda=false), source-grounded from ggml gated_delta_net.
 /// q,k: [S_v, H_k], v: [S_v, H_v], g: [H_v] (scalar per head), beta: [H_v], state: [S_v*S_v*H_v] (transposed rows).
 /// Returns (output[S_v*H_v], new_state same shape).
+#[allow(clippy::too_many_arguments)]
 pub fn gated_delta_net_1tok(
-    q: &[f32], k: &[f32], v: &[f32], g: &[f32], beta: &[f32], state: &[f32],
-    s_v: usize, h_k: usize, h_v: usize,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    g: &[f32],
+    beta: &[f32],
+    state: &[f32],
+    s_v: usize,
+    h_k: usize,
+    h_v: usize,
 ) -> (Vec<f32>, Vec<f32>) {
     assert_eq!(q.len(), s_v * h_k);
     assert_eq!(k.len(), s_v * h_k);
@@ -262,26 +275,34 @@ pub fn gated_delta_net_1tok(
         let g_v = g[hv].exp();
         let s_base = hv * s_v * s_v;
         // S *= exp(g)
-        for i in 0..(s_v * s_v) { st[s_base + i] *= g_v; }
+        for i in 0..(s_v * s_v) {
+            st[s_base + i] *= g_v;
+        }
         // delta[j] = (v[j] - dot(S_row_j,k)) * beta
         let mut delta = vec![0.0f32; s_v];
         for j in 0..s_v {
             let row = &st[s_base + j * s_v..s_base + (j + 1) * s_v];
             let mut sum = 0.0f32;
-            for i in 0..s_v { sum += row[i] * kh[i]; }
+            for i in 0..s_v {
+                sum += row[i] * kh[i];
+            }
             delta[j] = (vh[j] - sum) * beta_v;
         }
         // S_row_j += k * delta[j]
         for j in 0..s_v {
             let dj = delta[j];
             let row = &mut st[s_base + j * s_v..s_base + (j + 1) * s_v];
-            for i in 0..s_v { row[i] += kh[i] * dj; }
+            for i in 0..s_v {
+                row[i] += kh[i] * dj;
+            }
         }
         // out[j] = dot(S_row_j,q) * scale
         for j in 0..s_v {
             let row = &st[s_base + j * s_v..s_base + (j + 1) * s_v];
             let mut sum = 0.0f32;
-            for i in 0..s_v { sum += row[i] * qh[i]; }
+            for i in 0..s_v {
+                sum += row[i] * qh[i];
+            }
             out[hv * s_v + j] = sum * scale;
         }
     }
@@ -296,36 +317,46 @@ fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
     }
     if w.len() == bf16_bytes {
         let mut out = vec![0.0f32; m];
-        for row in 0..m {
+        for (row, slot) in out.iter_mut().enumerate().take(m) {
             let mut acc = 0.0f32;
             let base = row * n * 2;
-            for col in 0..n {
+            for (col, &mv) in x.iter().take(n).enumerate() {
                 let bits = u16::from_le_bytes([w[base + col * 2], w[base + col * 2 + 1]]);
-                acc += f32::from_bits((bits as u32) << 16) * x[col];
+                acc += f32::from_bits((bits as u32) << 16) * mv;
             }
-            out[row] = acc;
+            *slot = acc;
         }
         return out;
     }
     let wlen = w.len();
-    panic!("matvec_auto: unsupported bytes={wlen} for m={m} n={n} (q8={q8_bytes} bf16={bf16_bytes})");
+    panic!(
+        "matvec_auto: unsupported bytes={wlen} for m={m} n={n} (q8={q8_bytes} bf16={bf16_bytes})"
+    );
 }
 
 /// Minimal 1-token HC mix (no fused op). Returns (mixed[n_embd], inject[hc]).
 /// x: residual [n_embd*hc], norm_w [n_embd*hc], down_inject_w: Q8_0/BF16 bytes [260 rows x 8192], up_w: Q8_0/BF16 bytes [256 rows x 8192].
 pub fn hc_mix_1tok(
-    x: &[f32], norm_w: &[f32], down_inject_w: &[u8], up_w: &[u8],
-    n_embd: usize, hc: usize, hc_lr: usize,
+    x: &[f32],
+    norm_w: &[f32],
+    down_inject_w: &[u8],
+    up_w: &[u8],
+    n_embd: usize,
+    hc: usize,
+    hc_lr: usize,
 ) -> (Vec<f32>, Vec<f32>) {
     let hc_dim = n_embd * hc;
     // grouped RMSNorm: per stream then scale by gamma [n_embd,hc]
     let mut xn = vec![0.0f32; hc_dim];
     for c in 0..hc {
         let mut ss = 0.0f32;
-        for i in 0..n_embd { let v = x[c*n_embd+i]; ss += v*v; }
+        for i in 0..n_embd {
+            let v = x[c * n_embd + i];
+            ss += v * v;
+        }
         let inv = 1.0 / ((ss / n_embd as f32) + 1e-6).sqrt();
         for i in 0..n_embd {
-            let idx = c*n_embd+i;
+            let idx = c * n_embd + i;
             xn[idx] = x[idx] * inv * norm_w[idx];
         }
     }
@@ -334,49 +365,90 @@ pub fn hc_mix_1tok(
     let mut lo = di[..hc_lr].to_vec();
     let mut inject = di[hc_lr..].to_vec();
     let inv_hc = 1.0 / hc as f32;
-    for v in lo.iter_mut() { *v *= inv_hc; }
-    for v in inject.iter_mut() { *v *= inv_hc; }
-    for v in lo.iter_mut() { *v = *v / (1.0 + (-*v).exp()); }
+    for v in lo.iter_mut() {
+        *v *= inv_hc;
+    }
+    for v in inject.iter_mut() {
+        *v *= inv_hc;
+    }
+    for v in lo.iter_mut() {
+        *v = *v / (1.0 + (-*v).exp());
+    }
     // up: 8192 x 256? actual GGUF [256,8192] means ne0=256,ne1=8192 => 8192 rows x 256 cols
     let gate = matvec_auto(up_w, hc_dim, hc_lr, &lo);
     let mut gated = vec![0.0f32; hc_dim];
-    for i in 0..hc_dim { gated[i] = xn[i] * (1.0/(1.0+(-gate[i]).exp())); }
+    for i in 0..hc_dim {
+        gated[i] = xn[i] * (1.0 / (1.0 + (-gate[i]).exp()));
+    }
     let mut mixed = vec![0.0f32; n_embd];
-    for c in 0..hc { for i in 0..n_embd { mixed[i] += gated[c*n_embd+i]; } }
-    for v in mixed.iter_mut() { *v *= inv_hc; }
+    for c in 0..hc {
+        for i in 0..n_embd {
+            mixed[i] += gated[c * n_embd + i];
+        }
+    }
+    for v in mixed.iter_mut() {
+        *v *= inv_hc;
+    }
     (mixed, inject)
 }
 
 /// HC mix for output head (no inject). Returns mixed[n_embd].
 pub fn hc_mix_1tok_noinject(
-    x: &[f32], norm_w: &[f32], down_w: &[u8], up_w: &[u8],
-    n_embd: usize, hc: usize, hc_lr: usize,
+    x: &[f32],
+    norm_w: &[f32],
+    down_w: &[u8],
+    up_w: &[u8],
+    n_embd: usize,
+    hc: usize,
+    hc_lr: usize,
 ) -> Vec<f32> {
     let hc_dim = n_embd * hc;
     let mut xn = vec![0.0f32; hc_dim];
     for c in 0..hc {
         let mut ss = 0.0f32;
-        for i in 0..n_embd { let v = x[c*n_embd+i]; ss += v*v; }
+        for i in 0..n_embd {
+            let v = x[c * n_embd + i];
+            ss += v * v;
+        }
         let inv = 1.0 / ((ss / n_embd as f32) + 1e-6).sqrt();
-        for i in 0..n_embd { let idx = c*n_embd+i; xn[idx] = x[idx] * inv * norm_w[idx]; }
+        for i in 0..n_embd {
+            let idx = c * n_embd + i;
+            xn[idx] = x[idx] * inv * norm_w[idx];
+        }
     }
     let mut lo = matvec_auto(down_w, hc_lr, hc_dim, &xn);
     let inv_hc = 1.0 / hc as f32;
-    for v in lo.iter_mut() { *v = (*v * inv_hc) / (1.0 + (-(*v * inv_hc)).exp()); } // scale then silu? wait
-    // source: lo = silu(scale(mm(down,xn), 1/hc))
+    for v in lo.iter_mut() {
+        *v = (*v * inv_hc) / (1.0 + (-(*v * inv_hc)).exp());
+    } // scale then silu? wait
+      // source: lo = silu(scale(mm(down,xn), 1/hc))
     let gate = matvec_auto(up_w, hc_dim, hc_lr, &lo);
     let mut gated = vec![0.0f32; hc_dim];
-    for i in 0..hc_dim { gated[i] = xn[i] * (1.0/(1.0+(-gate[i]).exp())); }
+    for i in 0..hc_dim {
+        gated[i] = xn[i] * (1.0 / (1.0 + (-gate[i]).exp()));
+    }
     let mut mixed = vec![0.0f32; n_embd];
-    for c in 0..hc { for i in 0..n_embd { mixed[i] += gated[c*n_embd+i]; } }
-    for v in mixed.iter_mut() { *v *= inv_hc; }
+    for c in 0..hc {
+        for i in 0..n_embd {
+            mixed[i] += gated[c * n_embd + i];
+        }
+    }
+    for v in mixed.iter_mut() {
+        *v *= inv_hc;
+    }
     mixed
 }
 
 /// Neox-style RoPE for one head (n_rot dims rotated, rest unchanged).
 /// For mrope text-only, all position components are the same => plain RoPE.
 /// sections: [s0,s1,s2,s3] pair counts (sum*2 == n_rot) for mrope; pass None for plain.
-pub fn rope_neox_inplace(x: &mut [f32], n_rot: usize, pos: usize, freq_base: f32, sections: Option<&[usize;4]>) {
+pub fn rope_neox_inplace(
+    x: &mut [f32],
+    n_rot: usize,
+    pos: usize,
+    freq_base: f32,
+    sections: Option<&[usize; 4]>,
+) {
     let half = n_rot / 2;
     for i in 0..half {
         let freq = 1.0f32 / freq_base.powf((2 * i) as f32 / n_rot as f32);
@@ -385,16 +457,277 @@ pub fn rope_neox_inplace(x: &mut [f32], n_rot: usize, pos: usize, freq_base: f32
             let mut acc = 0usize;
             let mut psel = pos;
             for (si, &s) in sec.iter().enumerate() {
-                if i < acc + s { psel = pos; let _ = si; break; } // text-only: all same
+                if i < acc + s {
+                    psel = pos;
+                    let _ = si;
+                    break;
+                } // text-only: all same
                 acc += s;
             }
             psel
-        } else { pos } as f32;
+        } else {
+            pos
+        } as f32;
         let angle = p * freq;
         let (s, c) = angle.sin_cos();
         let x0 = x[i];
         let x1 = x[i + half];
         x[i] = x0 * c - x1 * s;
         x[i + half] = x1 * c + x0 * s;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PLE (per-layer n-gram embedding), qwen4exp `build_ple`.
+// ---------------------------------------------------------------------------
+
+/// Grouped RMSNorm over `hc` streams of width `n`: per-stream RMS, then gamma `[n, hc]`.
+fn grouped_rms_norm(x: &[f32], w: &[f32], n: usize, hc: usize, eps: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; n * hc];
+    for c in 0..hc {
+        let mut ss = 0.0f32;
+        for i in 0..n {
+            let v = x[c * n + i];
+            ss += v * v;
+        }
+        let inv = 1.0 / ((ss / n as f32) + eps).sqrt();
+        for i in 0..n {
+            let idx = c * n + i;
+            out[idx] = x[idx] * inv * w[idx];
+        }
+    }
+    out
+}
+
+/// PLE n-gram hash row indices for one token position (`llm_graph_input_qwen4exp_ple::set_input`).
+///
+/// `prev` is the nearest-first token history (`prev[0]` = one position back). A missing
+/// predecessor or an EOS in the window resets the remaining context to EOS; the current
+/// token never cuts its own window. Returns `(ngram_size - 1) * heads_per_ngram` row ids
+/// (`head h = (n - 2) * heads_per_ngram + g` for each n-gram length `n`).
+#[allow(clippy::too_many_arguments)]
+pub fn ple_ngram_rows(
+    token: u32,
+    prev: &[u32],
+    ngram_size: usize,
+    eos: u32,
+    multipliers: &[u64],
+    head_offsets: &[usize],
+    head_vocab_sizes: &[usize],
+    heads_per_ngram: usize,
+) -> Vec<i32> {
+    let n_heads = ngram_size.saturating_sub(1) * heads_per_ngram;
+    if ngram_size == 0 {
+        return Vec::new();
+    }
+    let mut ctx = vec![0u32; ngram_size];
+    ctx[0] = token;
+    let mut cut = false;
+    for (s, slot) in ctx.iter_mut().enumerate().skip(1) {
+        let t = if cut { None } else { prev.get(s - 1).copied() };
+        cut = cut || t.is_none() || t == Some(eos);
+        *slot = if cut { eos } else { t.unwrap_or(eos) };
+    }
+    let mut rows = vec![0i32; n_heads];
+    for n in 2..=ngram_size {
+        let mut mixed = (ctx[0] as u64).wrapping_mul(multipliers.first().copied().unwrap_or(1));
+        for (j, &tok) in ctx.iter().enumerate().take(n).skip(1) {
+            let m = multipliers.get(j).copied().unwrap_or(1);
+            mixed ^= (tok as u64).wrapping_mul(m);
+        }
+        for g in 0..heads_per_ngram {
+            let h = (n - 2) * heads_per_ngram + g;
+            if h >= n_heads || h >= head_offsets.len() || h >= head_vocab_sizes.len() {
+                break;
+            }
+            rows[h] = (mixed % head_vocab_sizes[h] as u64 + head_offsets[h] as u64) as i32;
+        }
+    }
+    rows
+}
+
+/// One-token PLE block (`llama_model_qwen4exp::graph::build_ple`), single sequence.
+///
+/// - `ple_emb`: `[head_dim * n_heads]` gathered PLE table rows (head-major), already scaled.
+/// - `hidden`: wide residual `[n_embd * hc]`.
+/// - `ple_key_w` / `ple_value_w`: Q8_0 (or BF16) weight bytes.
+/// - `norm_key` / `norm_query` / `norm_conv`: F32 `[n_embd * hc]`.
+/// - `conv_w`: F32 `[kernel, n_embd * hc]` (ggml `ne0 = kernel` ⇒ flat `k + kernel * c`).
+/// - `conv_hist`: most-recent-first history of previous `normalized` outputs (missing ⇒ 0).
+///
+/// Returns `(hidden + gated + silu(conv), normalized)`; the caller pushes `normalized`
+/// onto the conv history (length `(kernel - 1) * dil`).
+#[allow(clippy::too_many_arguments)]
+pub fn ple_block_1tok(
+    ple_emb: &[f32],
+    hidden: &[f32],
+    ple_key_w: &[u8],
+    ple_value_w: &[u8],
+    norm_key: &[f32],
+    norm_query: &[f32],
+    norm_conv: &[f32],
+    conv_w: &[f32],
+    conv_hist: &[Vec<f32>],
+    n_embd: usize,
+    hc: usize,
+    kernel: usize,
+    dil: usize,
+    eps: f32,
+) -> (Vec<f32>, Vec<f32>) {
+    let hc_dim = n_embd * hc;
+    let key = grouped_rms_norm(
+        &matvec_auto(ple_key_w, hc_dim, n_embd, ple_emb),
+        norm_key,
+        n_embd,
+        hc,
+        eps,
+    );
+    let query = grouped_rms_norm(hidden, norm_query, n_embd, hc, eps);
+    let value = matvec_auto(ple_value_w, n_embd, n_embd, ple_emb);
+
+    // per-stream dot product, scaled, then a signed square root before the sigmoid
+    let inv_sqrt = 1.0 / (n_embd as f32).sqrt();
+    let mut gate = vec![0.0f32; hc];
+    for (c, g) in gate.iter_mut().enumerate() {
+        let mut s = 0.0f32;
+        for i in 0..n_embd {
+            s += key[c * n_embd + i] * query[c * n_embd + i];
+        }
+        s *= inv_sqrt;
+        let sgn = if s > 0.0 {
+            1.0
+        } else if s < 0.0 {
+            -1.0
+        } else {
+            0.0
+        };
+        let mag = s.abs().max(1e-6).sqrt();
+        *g = sigmoid(sgn * mag);
+    }
+
+    // [n_embd, 1, T] value broadcast across the hc streams, scaled by the gate
+    let mut gated = vec![0.0f32; hc_dim];
+    for c in 0..hc {
+        for i in 0..n_embd {
+            gated[c * n_embd + i] = value[i] * gate[c];
+        }
+    }
+    let normalized = grouped_rms_norm(&gated, norm_conv, n_embd, hc, eps);
+
+    // depthwise causal conv (dilated), then SiLU
+    let mut conv_out = vec![0.0f32; hc_dim];
+    for (c, slot) in conv_out.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for k in 0..kernel {
+            let j = (kernel - 1 - k) * dil;
+            let x = if j == 0 {
+                normalized[c]
+            } else {
+                conv_hist.get(j - 1).map_or(0.0, |v| v[c])
+            };
+            acc += conv_w[k + kernel * c] * x;
+        }
+        *slot = acc * sigmoid(acc);
+    }
+
+    let mut out = hidden.to_vec();
+    for i in 0..hc_dim {
+        out[i] += gated[i] + conv_out[i];
+    }
+    (out, normalized)
+}
+
+#[cfg(test)]
+mod ple_tests {
+    use super::*;
+    use crate::quant::quantize_q8_0;
+
+    #[test]
+    fn ngram_rows_hand_computed() {
+        // ngram=3, per_gram=2, mult [3,5,7], vocab [11,13,17,19], offsets [100,200,300,400].
+        let rows = ple_ngram_rows(
+            2,
+            &[4, 6],
+            3,
+            999,
+            &[3, 5, 7],
+            &[100, 200, 300, 400],
+            &[11, 13, 17, 19],
+            2,
+        );
+        // n=2: 2*3 ^ 4*5 = 6 ^ 20 = 18 -> 18%11+100, 18%13+200
+        // n=3: 18 ^ 6*7 = 18 ^ 42 = 56     -> 56%17+300, 56%19+400
+        assert_eq!(rows, vec![107, 205, 305, 418]);
+    }
+
+    #[test]
+    fn ngram_rows_eos_and_missing_cut() {
+        let mult = [3u64, 5, 7];
+        let off = [0usize, 0, 0, 0];
+        let voc = [1_000_019usize, 1_000_079, 1_000_103, 1_000_121];
+        // EOS at one position back cuts the rest of the window: ctx = [2, 999, 999].
+        let with_eos = ple_ngram_rows(2, &[999, 6], 3, 999, &mult, &off, &voc, 2);
+        // Missing predecessor reads as EOS too.
+        let missing = ple_ngram_rows(2, &[], 3, 999, &mult, &off, &voc, 2);
+        assert_eq!(with_eos, missing);
+        let mixed2 = (2u64 * 3) ^ (999u64 * 5);
+        let mixed3 = mixed2 ^ (999u64 * 7);
+        assert_eq!(with_eos[0] as u64, mixed2 % 1_000_019);
+        assert_eq!(with_eos[2] as u64, mixed3 % 1_000_103);
+        // The token itself being EOS does not cut its own context.
+        let self_eos = ple_ngram_rows(999, &[4, 6], 3, 999, &mult, &off, &voc, 2);
+        let mixed2b = (999u64 * 3) ^ (4u64 * 5);
+        assert_eq!(self_eos[0] as u64, mixed2b % 1_000_019);
+    }
+
+    #[test]
+    fn ple_block_conv_history_and_gate() {
+        let n_embd = 32usize; // matvec_q8_0 requires n % 32 == 0
+        let hc = 1usize;
+        let hc_dim = n_embd * hc;
+        // Constant 1.0 weights quantize exactly through Q8_0 (d*q == 1).
+        let ones_w = quantize_q8_0(&vec![1.0f32; hc_dim * n_embd]).unwrap();
+        let ones = vec![1.0f32; hc_dim];
+        let ple_emb = vec![1.0f32; n_embd];
+        let hidden = vec![1.0f32; hc_dim];
+        // kernel=2, dil=1: conv[k=0] reads history[0], conv[k=1] reads the current value.
+        let conv_w = vec![1.0f32; 2 * hc_dim]; // w[0,c]=1, w[1,c]=1
+        let hist = vec![vec![2.0f32; hc_dim]];
+        let (out, normalized) = ple_block_1tok(
+            &ple_emb, &hidden, &ones_w, &ones_w, &ones, &ones, &ones, &conv_w, &hist, n_embd, hc,
+            2, 1, 1e-6,
+        );
+        // value[i] = key[i] = n_embd -> key_n = query_n = 1, s = sqrt(n_embd),
+        // gate = sigmoid(sqrt(s)).
+        let s = (n_embd as f32) / (n_embd as f32).sqrt();
+        let gate = sigmoid(s.sqrt());
+        // gated is constant => normalized is all-ones (RMSNorm with gamma 1).
+        assert!(normalized.iter().all(|v| (v - 1.0).abs() < 1e-3));
+        // conv = 1*hist + 1*normalized = 3 -> silu(3); out = 1 + gated + silu(3).
+        let expect = 1.0 + n_embd as f32 * gate + 3.0 * sigmoid(3.0);
+        for v in &out {
+            assert!((v - expect).abs() < 5e-2, "out={v} expect={expect}");
+        }
+        // With no history the conv only sees the current value.
+        let (out0, _) = ple_block_1tok(
+            &ple_emb,
+            &hidden,
+            &ones_w,
+            &ones_w,
+            &ones,
+            &ones,
+            &ones,
+            &conv_w,
+            &[],
+            n_embd,
+            hc,
+            2,
+            1,
+            1e-6,
+        );
+        let expect0 = 1.0 + n_embd as f32 * gate + 1.0 * sigmoid(1.0);
+        for v in &out0 {
+            assert!((v - expect0).abs() < 5e-2, "out={v} expect={expect0}");
+        }
     }
 }

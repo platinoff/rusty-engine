@@ -62,6 +62,32 @@ pub struct ModelConfig {
     pub rope_dimension_count: usize,
     pub rope_sections: Vec<usize>,
     pub rope_section_order: String,
+    /// Qwen4 PLE n-gram hash-embedding module (`<arch>.ple.*`). `None` ⇒ no PLE on this file.
+    /// Source contract (llama.cpp `qwen4exp`, PR #33626 / b12969+): the GGUF may list exactly
+    /// one PLE layer (`ple.layers`); the module runs on a recurrent layer.
+    pub ple_layer: Option<usize>,
+    /// `ple.ngram_size` — n-gram window length (tokens hashed per position).
+    pub ple_ngram_size: usize,
+    /// `ple.heads_per_ngram` — heads per n-gram; module heads = `(ngram_size - 1) * heads_per_ngram`.
+    pub ple_heads_per_ngram: usize,
+    /// `ple.conv_kernel` — depthwise causal conv kernel size.
+    pub ple_conv_kernel: usize,
+    /// `embedding_length_per_layer` — PLE head/embedding width per layer.
+    pub ple_n_embd_per_layer: usize,
+    /// Module head count = `(ple_ngram_size - 1) * ple_heads_per_ngram` (0 ⇒ derive).
+    pub ple_n_heads: usize,
+    /// `ple.layer_multipliers[n]` — n-gram hash multipliers (XOR ladder, uint64 wrapping).
+    pub ple_layer_multipliers: Vec<u64>,
+    /// `ple.head_offsets[h]` — base row offset into the n-gram vocab table.
+    pub ple_head_offsets: Vec<usize>,
+    /// `ple.head_vocab_sizes[h]` — size of n-gram vocab head `h`.
+    pub ple_head_vocab_sizes: Vec<usize>,
+    /// `ple.eos_token_id` — EOS token id that resets the n-gram window.
+    pub ple_eos_token_id: Option<u32>,
+    /// `ple.image_token_id` — image token id feeding the hash window (0 ⇒ EOS fallback).
+    pub ple_image_token_id: Option<u32>,
+    /// `per_layer_token_embd.scale` — row gather scale for the PLE embedding table.
+    pub ple_token_embd_scale: Option<f32>,
 }
 
 impl ModelConfig {
@@ -77,6 +103,14 @@ impl ModelConfig {
 
     pub fn is_moe(&self) -> bool {
         self.n_experts > 0
+    }
+
+    /// Qwen4 GGUF uses `qwen4exp`; model-card / HF aliases are accepted for geometry checks.
+    pub fn is_qwen4exp(&self) -> bool {
+        matches!(
+            self.arch.as_str(),
+            "qwen4exp" | "qwen4_moe" | "qwen4_moe_text" | "qwen4"
+        )
     }
 
     /// The `qwen35` hybrid layout is active when the file says which layers are recurrent
@@ -226,6 +260,72 @@ impl ModelConfig {
                 _ => String::new(),
             };
 
+        // PLE n-gram hash embedding (`<arch>.ple.*`) — optional for plain arches.
+        let ple_layers = array_usize(
+            file,
+            &[&format!("{arch}.ple.layers"), "general.ple.layers"],
+            1,
+        );
+        let ple_layer = if ple_layers.is_empty() {
+            None
+        } else {
+            Some(ple_layers[0])
+        };
+        let ple_ngram_size = opt_usize("ple.ngram_size", 0);
+        let ple_heads_per_ngram = opt_usize("ple.heads_per_ngram", 0);
+        let ple_conv_kernel = opt_usize("ple.conv_kernel", 0);
+        let ple_n_embd_per_layer = opt_usize("embedding_length_per_layer_input", 0);
+        let ple_n_heads = if ple_ngram_size > 0 && ple_heads_per_ngram > 0 {
+            (ple_ngram_size - 1) * ple_heads_per_ngram
+        } else {
+            0
+        };
+        let ple_layer_multipliers = array_u64(
+            file,
+            &[
+                &format!("{arch}.ple.layer_multipliers"),
+                "general.ple.layer_multipliers",
+            ],
+            ple_ngram_size.max(1),
+        );
+        let ple_head_offsets = array_usize(
+            file,
+            &[
+                &format!("{arch}.ple.head_offsets"),
+                "general.ple.head_offsets",
+            ],
+            64,
+        );
+        let ple_head_vocab_sizes = array_usize(
+            file,
+            &[
+                &format!("{arch}.ple.head_vocab_sizes"),
+                "general.ple.head_vocab_sizes",
+            ],
+            64,
+        );
+        let ple_eos_token_id = u32_of(
+            file,
+            &[
+                &format!("{arch}.ple.eos_token_id"),
+                "general.ple.eos_token_id",
+            ],
+        );
+        let ple_image_token_id = u32_of(
+            file,
+            &[
+                &format!("{arch}.ple.image_token_id"),
+                "general.ple.image_token_id",
+            ],
+        );
+        let ple_token_embd_scale = f32_of(
+            file,
+            &[
+                &format!("{arch}.per_layer_token_embd.scale"),
+                "general.per_layer_token_embd.scale",
+            ],
+        );
+
         Ok(Self {
             arch: arch.clone(),
             n_layers,
@@ -250,7 +350,29 @@ impl ModelConfig {
             rope_dimension_count,
             rope_sections,
             rope_section_order,
+            ple_layer,
+            ple_ngram_size,
+            ple_heads_per_ngram,
+            ple_conv_kernel,
+            ple_n_embd_per_layer,
+            ple_n_heads,
+            ple_layer_multipliers,
+            ple_head_offsets,
+            ple_head_vocab_sizes,
+            ple_eos_token_id,
+            ple_image_token_id,
+            ple_token_embd_scale,
         })
+    }
+
+    /// Qwen4 PLE module active on this file (`ple.layers` listed one recurrent layer).
+    pub fn is_ple(&self, layer: usize) -> bool {
+        self.ple_layer == Some(layer)
+    }
+
+    /// PLE module head count = `(ngram_size - 1) * heads_per_ngram`.
+    pub fn ple_head_count(&self) -> usize {
+        self.ple_n_heads
     }
 
     /// Resolve every tensor the forward loop will read and check its `dims` against the
@@ -297,6 +419,46 @@ impl ModelConfig {
         };
         req("token_embd.weight", &[dm, nv], &mut errs);
         req("output.weight", &[dm, nv], &mut errs);
+        if self.is_qwen4exp() {
+            // Qwen4 GGUF `qwen4exp` is not `qwen35`. It uses `hc_*` / `output_hc_*`,
+            // `attn_qkv_gate`, `ssm_beta_alpha`, QSA `indexer`, PLE, hyper-connections and
+            // split GGUF. This gate verifies structure, not full Qwen4 numerics (QWEN4-RUSTY-FORWARD-06).
+            let split_count = match file.get("split.count") {
+                Some(Value::U16(v)) => *v as usize,
+                Some(Value::U32(v)) => *v as usize,
+                _ => 1,
+            };
+            let split_total = match file.get("split.tensors.count") {
+                Some(Value::I32(v)) => usize::try_from(*v).ok(),
+                Some(Value::U32(v)) => Some(*v as usize),
+                Some(Value::U64(v)) => usize::try_from(*v).ok(),
+                _ => None,
+            };
+            if split_count > 1 || split_total.is_some() {
+                match split_total {
+                    Some(total) if file.n_tensors as usize == total => {}
+                    Some(total) => errs.push(format!(
+                        "split.tensors.count {} != merged tensor count {}",
+                        total, file.n_tensors
+                    )),
+                    None => errs.push("missing split.tensors.count".to_string()),
+                }
+            }
+            match file.get("tokenizer.ggml.pre") {
+                Some(Value::Str(pre)) if pre == "qwen4" => {}
+                _ => errs.push("tokenizer.ggml.pre != qwen4".to_string()),
+            }
+            for required in [
+                "output_hc_norm.weight",
+                "output_hc_down.weight",
+                "output_hc_up.weight",
+            ] {
+                if file.tensors.iter().all(|t| t.name != required) {
+                    errs.push(format!("missing required tensor '{required}'"));
+                }
+            }
+            return errs;
+        }
         req_any(&["output_norm.weight", "norm.weight"], &[dm], &mut errs);
         if self.is_hybrid() && self.ssm_inner_size > 0 {
             // qwen35 (`PH-1301`): the layer's tensor set depends on its kind. The full
@@ -440,6 +602,52 @@ fn f32_of(file: &GgufFile, keys: &[&str]) -> Option<f32> {
         Value::F64(x) => Some(*x as f32),
         _ => None,
     })
+}
+
+/// Read a GGUF metadata array (I32/U32/... elements) under the first present key.
+fn array_usize(file: &GgufFile, keys: &[&str], max: usize) -> Vec<usize> {
+    let v = find(file, keys);
+    let items = match v {
+        Some(Value::Array(_, items)) => items,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for it in items.iter().take(max) {
+        let x = match it {
+            Value::I32(x) => usize::try_from(*x).ok(),
+            Value::I64(x) => usize::try_from(*x).ok(),
+            Value::U32(x) => Some(*x as usize),
+            Value::U64(x) => usize::try_from(*x).ok(),
+            _ => None,
+        };
+        if let Some(x) = x {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Read a GGUF metadata array of u64 values (hash multipliers are stored as U64).
+fn array_u64(file: &GgufFile, keys: &[&str], max: usize) -> Vec<u64> {
+    let v = find(file, keys);
+    let items = match v {
+        Some(Value::Array(_, items)) => items,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for it in items.iter().take(max) {
+        let x = match it {
+            Value::U64(x) => Some(*x),
+            Value::U32(x) => Some(u64::from(*x)),
+            Value::I32(x) => u64::try_from(*x).ok(),
+            Value::I64(x) => u64::try_from(*x).ok(),
+            _ => None,
+        };
+        if let Some(x) = x {
+            out.push(x);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

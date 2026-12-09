@@ -392,6 +392,18 @@ mod tests {
             rope_dimension_count: 64,
             rope_sections: vec![11, 11, 10, 0],
             rope_section_order: "zyxt".into(),
+            ple_layer: None,
+            ple_ngram_size: 0,
+            ple_heads_per_ngram: 0,
+            ple_conv_kernel: 0,
+            ple_n_embd_per_layer: 0,
+            ple_n_heads: 0,
+            ple_layer_multipliers: Vec::new(),
+            ple_head_offsets: Vec::new(),
+            ple_head_vocab_sizes: Vec::new(),
+            ple_eos_token_id: None,
+            ple_image_token_id: None,
+            ple_token_embd_scale: None,
         }
     }
 

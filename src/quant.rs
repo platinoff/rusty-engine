@@ -82,6 +82,7 @@ pub fn block_info(ggml_type: u32) -> Option<BlockInfo> {
         12 => (256, 144), // Q4_K
         13 => (256, 176), // Q5_K
         14 => (256, 210), // Q6_K
+        20 => (32, 18),   // IQ4_NL (qwen4 per_layer_token_embd)
         _ => return None,
     };
     Some(BlockInfo { elements, bytes })
@@ -557,10 +558,43 @@ pub fn dequant(ggml_type: u32, data: &[u8]) -> Result<Vec<f32>> {
             }
             Ok(dequant_q6_k(data))
         }
+        20 => {
+            if data.len() % 18 != 0 {
+                return Err(EngineError {
+                    message: format!("IQ4_NL data len {} not a multiple of 18", data.len()),
+                });
+            }
+            Ok(dequant_iq4_nl(data))
+        }
         t => Err(EngineError {
             message: format!("no scalar dequant for ggml type {t}"),
         }),
     }
+}
+
+/// IQ4_NL non-linear 4-bit levels (`kvalues_iq4nl`, ggml-common.h).
+pub const KVALUES_IQ4NL: [i8; 16] = [
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+];
+
+/// Scalar dequant of a whole IQ4_NL buffer (32 elements / 18 bytes per block).
+///
+/// Layout (`dequantize_row_iq4_nl`): `d`@0 (f16), `qs`@2 (16 bytes). Low nibble of
+/// `qs[j]` → element `j`, high nibble → element `j+16`, each mapped through the
+/// non-linear `kvalues_iq4nl` table and scaled by `d`.
+pub fn dequant_iq4_nl(data: &[u8]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(data.len() / 18 * 32);
+    for blk in data.chunks_exact(18) {
+        let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+        let qs = &blk[2..18];
+        for j in 0..16 {
+            out.push(d * KVALUES_IQ4NL[(qs[j] & 0x0F) as usize] as f32);
+        }
+        for j in 0..16 {
+            out.push(d * KVALUES_IQ4NL[(qs[j] >> 4) as usize] as f32);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -724,6 +758,34 @@ mod tests {
         let out3 = dequant_q5_0(&b3);
         assert_eq!(out3[0], -16.0);
         assert_eq!(out3[16], -1.0);
+    }
+
+    #[test]
+    fn iq4_nl_nibble_mapping() {
+        // d=1, qs[0]=0x98: low nibble 8 -> kvalues[8]=1 at elem 0,
+        // high nibble 9 -> kvalues[9]=13 at elem 16.
+        let mut blk = vec![0u8; 18];
+        blk[0..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+        blk[2] = 0x98;
+        let out = dequant_iq4_nl(&blk);
+        assert_eq!(out.len(), 32);
+        assert_eq!(out[0], 1.0);
+        assert_eq!(out[16], 13.0);
+        // d=0.5 halves the levels.
+        let mut blk2 = blk.clone();
+        blk2[0..2].copy_from_slice(&0x3800u16.to_le_bytes());
+        let out2 = dequant_iq4_nl(&blk2);
+        assert_eq!(out2[0], 0.5);
+        assert_eq!(out2[16], 6.5);
+        // qwen4 per_layer_token_embd: 128-wide rows = 4 blocks = 72 bytes.
+        assert_eq!(
+            block_info(20).unwrap(),
+            BlockInfo {
+                elements: 32,
+                bytes: 18
+            }
+        );
+        assert_eq!(bytes_for_numel(20, 128), Some(72));
     }
 
     #[test]
