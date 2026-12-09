@@ -2,7 +2,7 @@
 //! Source-grounded: vendored llama.cpp b12969 qwen4exp.cpp + local GGUF metadata evidence.
 //! No MTP. No compute/oracle parity claim.
 
-/// Full-attn interval pattern: [T,T,T,F] repeated 10x (40 layers).
+/// Full-attn interval pattern: `[T,T,T,F]` repeated 10x (40 layers).
 pub const BLOCK_COUNT: usize = 40;
 pub const FULL_ATTN_INTERVAL: usize = 4; // every 4th is full-attn in pattern terms
 

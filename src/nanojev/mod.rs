@@ -10,11 +10,11 @@
 //!   DecisionModel/set-head implementation this port replicates.
 //!
 //! Module map:
-//! - [`safetensors`] — mmap + header parse + zero-copy F32 tensor views
-//! - [`qwen3`] — Qwen3 forward (GQA, QK-RMSNorm, RoPE rotate-half, SwiGLU)
-//! - [`prepare`] — request schema (`validate_request` port) + leaf prompt building
+//! - `safetensors` — mmap + header parse + zero-copy F32 tensor views
+//! - `qwen3` — Qwen3 forward (GQA, QK-RMSNorm, RoPE rotate-half, SwiGLU)
+//! - `prepare` — request schema (`validate_request` port) + leaf prompt building
 //! - [`model`] — full pipeline: leaf tokenize → forward → set-head → probabilities
-//! - [`replay`] — deterministic replay of the frozen `test` cohort vs the
+//! - `replay` — deterministic replay of the frozen `test` cohort vs the
 //!   recorded `predictions_test.jsonl` (top-1 agreement + |Δlogit| stats)
 
 pub mod model;

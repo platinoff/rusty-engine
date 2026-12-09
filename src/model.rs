@@ -119,7 +119,7 @@ impl ModelConfig {
         self.full_attention_interval > 0 || !self.recurrent_layers.is_empty()
     }
 
-    /// Per-layer attention kind. `recurrent_layers` (Bool[n]) wins; else the interval rule
+    /// Per-layer attention kind. `recurrent_layers` (`Bool[n]`) wins; else the interval rule
     /// `full iff (i + 1) % interval == 0` (qwen35-1B: i = 3, 7, … — matches the tensor
     /// names on the real file); non-hybrid arches are all [`LayerKind::Full`].
     pub fn layer_kind(&self, i: usize) -> LayerKind {

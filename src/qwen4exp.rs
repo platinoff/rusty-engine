@@ -183,7 +183,7 @@ pub fn hc_mean_collapse(x: &[f32], n_embd: usize, hc: usize, t: usize) -> Vec<f3
 }
 
 /// HC combine (source-grounded): w = 2*sigmoid(inject); out = residual + block_out*w broadcast over hc streams.
-/// residual [n_embd,hc,T], block_out [n_embd,T], inject [hc,T] -> [n_embd,hc,T]
+/// residual `[n_embd,hc,T]`, block_out `[n_embd,T]`, inject `[hc,T]` -> `[n_embd,hc,T]`
 pub fn hc_combine(
     residual: &[f32],
     block_out: &[f32],
@@ -243,8 +243,8 @@ mod hc_tests {
 }
 
 /// Minimal 1-token GDN recurrent step (no replay, kda=false), source-grounded from ggml gated_delta_net.
-/// q,k: [S_v, H_k], v: [S_v, H_v], g: [H_v] (scalar per head), beta: [H_v], state: [S_v*S_v*H_v] (transposed rows).
-/// Returns (output[S_v*H_v], new_state same shape).
+/// q,k: `[S_v, H_k]`, v: `[S_v, H_v]`, g: `[H_v]` (scalar per head), beta: `[H_v]`, state: `[S_v*S_v*H_v]` (transposed rows).
+/// Returns (`output[S_v*H_v]`, new_state same shape).
 #[allow(clippy::too_many_arguments)]
 pub fn gated_delta_net_1tok(
     q: &[f32],
@@ -335,8 +335,8 @@ pub fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
     );
 }
 
-/// Minimal 1-token HC mix (no fused op). Returns (mixed[n_embd], inject[hc]).
-/// x: residual [n_embd*hc], norm_w [n_embd*hc], down_inject_w: Q8_0/BF16 bytes [260 rows x 8192], up_w: Q8_0/BF16 bytes [256 rows x 8192].
+/// Minimal 1-token HC mix (no fused op). Returns (`mixed[n_embd]`, `inject[hc]`).
+/// x: residual `[n_embd*hc]`, norm_w `[n_embd*hc]`, down_inject_w: Q8_0/BF16 bytes `[260 rows x 8192]`, up_w: Q8_0/BF16 bytes `[256 rows x 8192]`.
 pub fn hc_mix_1tok(
     x: &[f32],
     norm_w: &[f32],
@@ -393,7 +393,7 @@ pub fn hc_mix_1tok(
     (mixed, inject)
 }
 
-/// HC mix for output head (no inject). Returns mixed[n_embd].
+/// HC mix for output head (no inject). Returns `mixed[n_embd]`.
 pub fn hc_mix_1tok_noinject(
     x: &[f32],
     norm_w: &[f32],
@@ -443,7 +443,7 @@ pub fn hc_mix_1tok_noinject(
 
 /// Neox-style RoPE for one head (n_rot dims rotated, rest unchanged).
 /// For mrope text-only, all position components are the same => plain RoPE.
-/// sections: [s0,s1,s2,s3] pair counts (sum*2 == n_rot) for mrope; pass None for plain.
+/// sections: `[s0,s1,s2,s3]` pair counts (sum*2 == n_rot) for mrope; pass None for plain.
 pub fn rope_neox_inplace(
     x: &mut [f32],
     n_rot: usize,

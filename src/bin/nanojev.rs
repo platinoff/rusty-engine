@@ -2,14 +2,14 @@
 //! step-400 checkpoint `f68c47d6…`, Qwen3-0.6B backbone + attention set-head).
 //!
 //! Subcommands:
-//!   predict --checkpoint <dir> --input <request.json> [--max-length N]
+//!   predict --checkpoint `<dir>` --input <request.json> [--max-length N]
 //!       Run the decision model on a `{"states": [...]}` request and print
 //!       the result JSON to stdout (same shape as the reference predictor).
-//!   replay --checkpoint <dir> [--cohort <test.jsonl>] [--predictions <predictions_test.jsonl>]
+//!   replay --checkpoint `<dir>` [--cohort <test.jsonl>] [--predictions <predictions_test.jsonl>]
 //!       [--limit N] [--skip N] [--out <report.json>]
 //!       Replay the frozen `test` cohort and compare our probabilities to the
 //!       recorded `student_probs`/`student_logits` (top-1 agreement, |Δlogits|).
-//!   inspect --checkpoint <dir>
+//!   inspect --checkpoint `<dir>`
 //!       Dump tensor count/names + vocab size (diagnostic).
 
 use std::path::PathBuf;

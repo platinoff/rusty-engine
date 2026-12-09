@@ -165,7 +165,7 @@ impl DenseRunner {
 
     /// Sampled generation under `opts` (temperature/top-k/top-p/repetition) driven by the
     /// deterministic `rng`. `temperature<=0` reduces to greedy, so `generate_with` with the
-    /// greedy opts reproduces [`generate`] exactly. Repetition penalty applies to the prior
+    /// greedy opts reproduces `generate` exactly. Repetition penalty applies to the prior
     /// token ids; stops early on `eos_token_id`.
     pub fn generate_with(
         &self,

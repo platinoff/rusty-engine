@@ -1,7 +1,7 @@
 //! Evaluation helpers shared by `nanojev-replay` and unit tests.
 //!
 //! `answer_from_probabilities` is the port of `answer_from_probabilities` in
-//! `predict_toy_decisions.py`: validate probs (finite, [0,1], sum≈1), pick the
+//! `predict_toy_decisions.py`: validate probs (finite, `[0,1]`, sum≈1), pick the
 //! argmax, and shape the per-type result record.
 
 use std::collections::HashMap;
