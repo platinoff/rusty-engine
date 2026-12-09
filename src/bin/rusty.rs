@@ -932,7 +932,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             generated.push(next);
             all_ids.push(next);
             if generated.len() >= max_new { break; }
+            if Some(next) == meta.eos_token_id { eprintln!("eos"); break; }
         }
+        if pos % 1 == 0 { eprintln!("step={} pos={} done", step, pos); }
         pos += 1;
     }
     let full = bpe.decode(&all_ids);
