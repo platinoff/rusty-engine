@@ -888,7 +888,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     // Optional per-op dumps for oracle bisection: {pos}_l{layer}_{name}.bin as LE f32.
     let cb_dir = std::env::var_os("RUSTY_CB_DIR");
     let cb_dump = |pos: usize, layer: usize, name: &str, data: &[f32]| {
-        if layer > 1 {
+        if layer != 0 && layer != 1 && layer != 3 {
             return;
         }
         if let Some(d) = &cb_dir {
@@ -1129,6 +1129,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     let kn_w = read_f32(&tn_attn_k_norm(layer));
                     // norm k + RoPE
                     let mut k_normed = vec![0.0f32; 512];
+                    let mut k_pre = vec![0.0f32; 512];
                     for h in 0..2 {
                         let base = h * 256;
                         let mut ss = 0.0f32;
@@ -1140,6 +1141,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         for i in 0..256 {
                             k_normed[base + i] = k_cur[base + i] * inv * kn_w[i];
                         }
+                        k_pre[base..base + 256].copy_from_slice(&k_normed[base..base + 256]);
                         rusty_engine::qwen4exp::rope_neox_inplace(
                             &mut k_normed[base..base + 256],
                             64,
@@ -1148,9 +1150,17 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                             Some(&[11, 11, 10, 0]),
                         );
                     }
+                    cb_dump(pos, layer, "Kcur_raw", &k_cur);
+                    cb_dump(pos, layer, "Kcur_normed", &k_pre);
+                    cb_dump(pos, layer, "Kcur", &k_normed);
+                    cb_dump(pos, layer, "Vcur", &v_cur);
                     kv_k[layer].push(k_normed);
                     kv_v[layer].push(v_cur.clone());
                     let mut attn_out = vec![0.0f32; 4096];
+                    let mut q_normed_all = vec![0.0f32; 4096];
+                    let mut q_roped_all = vec![0.0f32; 4096];
+                    let mut gate_sig_all = vec![0.0f32; 4096];
+                    let mut pregate = vec![0.0f32; 4096];
                     for h in 0..16usize {
                         let base = h * 512;
                         let mut qh = [0.0f32; 256];
@@ -1162,6 +1172,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         let inv = 1.0 / ((ss / 256.0) + 1e-6).sqrt();
                         for i in 0..256 {
                             qh[i] = q_full[base + i] * inv * qn_w[i];
+                            q_normed_all[h * 256 + i] = qh[i];
                         }
                         rusty_engine::qwen4exp::rope_neox_inplace(
                             &mut qh,
@@ -1170,9 +1181,11 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                             10_000_000.0,
                             Some(&[11, 11, 10, 0]),
                         );
+                        q_roped_all[h * 256..(h + 1) * 256].copy_from_slice(&qh);
                         let mut gate = [0.0f32; 256];
                         for i in 0..256 {
                             gate[i] = 1.0 / (1.0 + (-q_full[base + 256 + i]).exp());
+                            gate_sig_all[h * 256 + i] = gate[i];
                         }
                         let kv = h / 8;
                         // attention over cached positions (dot-product scaled)
@@ -1196,10 +1209,20 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                             for tpos in 0..kv_v[layer].len() {
                                 acc += exps[tpos] * kv_v[layer][tpos][kv * 256 + i];
                             }
+                            pregate[h * 256 + i] = acc;
                             attn_out[h * 256 + i] = acc * gate[i];
                         }
                     }
-                    rusty_engine::kernel::matvec_q8_0_dispatch(&o_w, n_embd, 4096, &attn_out)
+                    cb_dump(pos, layer, "Qcur_full", &q_full);
+                    cb_dump(pos, layer, "Qcur_normed", &q_normed_all);
+                    cb_dump(pos, layer, "Qcur", &q_roped_all);
+                    cb_dump(pos, layer, "gate_sigmoid", &gate_sig_all);
+                    cb_dump(pos, layer, "attn_pregate", &pregate);
+                    cb_dump(pos, layer, "attn_gated", &attn_out);
+                    let o =
+                        rusty_engine::kernel::matvec_q8_0_dispatch(&o_w, n_embd, 4096, &attn_out);
+                    cb_dump(pos, layer, "attn_output", &o);
+                    o
                 }
             };
             residual =
