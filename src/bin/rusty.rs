@@ -1320,6 +1320,13 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 rusty_engine::qwen4exp::hc_combine(&residual, &ffn_out, &inject_f, n_embd, 4, 1);
         }
 
+        // Mid-prefill positions only need their recurrent/KV state updated; the
+        // output head (540 MB weight read + 508M MACs) is needed for the last
+        // prompt position and every generated token. RUSTY_PREFILL_LOGITS_ALL
+        // restores the per-position argmax diagnostics.
+        if pos < ids.len() - 1 && std::env::var_os("RUSTY_PREFILL_LOGITS_ALL").is_none() {
+            continue;
+        }
         let ohn = read_f32("output_hc_norm.weight");
         let ohd = read_bytes("output_hc_down.weight");
         let ohu = read_bytes("output_hc_up.weight");
