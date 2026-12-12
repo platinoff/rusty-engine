@@ -1327,18 +1327,8 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     *slot = sc / (idx_dim as f32).sqrt();
                 }
                 cb_dump(pos, layer, "indexer_score", &idx_scores);
-                let mut order: Vec<usize> = (0..n_visible).collect();
-                order.sort_by(|&a, &b| idx_scores[b].partial_cmp(&idx_scores[a]).unwrap());
-                order.truncate((2048 / 4).min(n_visible));
-                let mut cell_mask = vec![false; n_cells];
-                for &p in &order {
-                    for m in 0..4 {
-                        cell_mask[p * 4 + m] = true;
-                    }
-                }
-                for m in cell_mask.iter_mut().skip((n_cells / 4) * 4) {
-                    *m = true;
-                }
+                let cell_mask =
+                    rusty_engine::qwen4exp::qsa_cell_mask(&idx_scores, 4, 2048, n_cells);
 
                 let mut attn_out = vec![0.0f32; 4096];
                 let mut q_normed_all = vec![0.0f32; 4096];

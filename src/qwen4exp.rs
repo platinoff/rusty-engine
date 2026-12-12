@@ -480,6 +480,99 @@ pub fn rope_neox_inplace(
 }
 
 // ---------------------------------------------------------------------------
+// QSA block selection (full-attention layers).
+// ---------------------------------------------------------------------------
+
+/// QSA block selection: visible-cell mask for one full-attention layer.
+///
+/// `scores[p]` is the indexer score of the completed block `p` (`block` cells
+/// per block); the `budget_cells / block` highest-scoring blocks are visible,
+/// and the cells of the trailing partial block are always visible (the mask
+/// never hides the newest tokens). Short contexts keep every block; equal
+/// scores keep block order (stable sort).
+pub fn qsa_cell_mask(
+    scores: &[f32],
+    block: usize,
+    budget_cells: usize,
+    n_cells: usize,
+) -> Vec<bool> {
+    let block = block.max(1);
+    let mut mask = vec![false; n_cells];
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    order.truncate((budget_cells / block).min(scores.len()));
+    for &p in &order {
+        for m in 0..block {
+            if let Some(cell) = mask.get_mut(p * block + m) {
+                *cell = true;
+            }
+        }
+    }
+    for m in mask.iter_mut().skip((n_cells / block) * block) {
+        *m = true;
+    }
+    mask
+}
+
+#[cfg(test)]
+mod qsa_tests {
+    use super::*;
+
+    fn kept(mask: &[bool]) -> Vec<usize> {
+        mask.iter()
+            .enumerate()
+            .filter(|(_, v)| **v)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    fn short_context_keeps_every_block() {
+        // 2 scored blocks, budget 512 blocks: everything visible.
+        let mask = qsa_cell_mask(&[0.1, 0.2], 4, 2048, 8);
+        assert_eq!(kept(&mask), (0..8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn budget_caps_the_kept_blocks_by_score() {
+        // 3 scored blocks, budget 2 blocks: the two best (blocks 2 and 0).
+        let mask = qsa_cell_mask(&[1.0, 0.5, 2.0], 4, 8, 12);
+        assert_eq!(kept(&mask), vec![0, 1, 2, 3, 8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn trailing_partial_block_is_always_visible() {
+        // 11 cells: 2 completed blocks + 3 trailing cells, budget 1 block.
+        let mask = qsa_cell_mask(&[1.0, 2.0], 4, 4, 11);
+        assert_eq!(kept(&mask), vec![4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn no_scores_keeps_only_the_trailing_cells() {
+        let mask = qsa_cell_mask(&[], 4, 2048, 6);
+        assert_eq!(kept(&mask), vec![4, 5]);
+        assert!(qsa_cell_mask(&[], 4, 2048, 0).is_empty());
+    }
+
+    #[test]
+    fn equal_scores_keep_block_order() {
+        // Stable sort: ties keep the lower block index under the cap.
+        let mask = qsa_cell_mask(&[0.0, 0.0, 0.0], 4, 4, 12);
+        assert_eq!(kept(&mask), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn zero_block_does_not_panic() {
+        let mask = qsa_cell_mask(&[1.0], 0, 8, 4);
+        assert_eq!(kept(&mask), vec![0], "block 0 behaves as 1");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // PLE (per-layer n-gram embedding), qwen4exp `build_ple`.
 // ---------------------------------------------------------------------------
 
