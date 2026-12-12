@@ -1175,3 +1175,7 @@ fingerprint + `moe_parity` (3) + `dense_runner_loads_real_qwen` **ok** (greedy-�
 - `fce7bb7` P3-6u: QSA indexer + вибір блоків у greedy; indexer_score збігається з oracle на 0.15-0.21%.
 - `9bb6d3f` P3-6v: видалено застарілий `qwen4-forward1` (-292 рядки), tidy hc-коментар, NEXT на HEAD.
 - Гейт: fmt, strict clippy, 299 тестів, обидва oracle parity-тести; kit-гейти GSV: rules/mirrors/sync/eco green, loc 99.57%.
+
+### Продовження 38 - 2026-12-12: P3-6w (QSA helper)
+
+- `3fbfa5a` P3-6w: вибір QSA-блоків винесено з `qwen4-greedy` у `qwen4exp::qsa_cell_mask` - чиста детермінована функція (топ-блоки за score, хвіст неповного блоку завжди видимий, стабільні нічиї, `block 0` = 1) + 6 юніт-тестів. Поведінка на реальному шляху не змінилась (NaN-безпечний compare замість `unwrap`). `cargo xtask check` зелений.
