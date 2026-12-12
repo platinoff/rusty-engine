@@ -6,8 +6,11 @@
   `3fbfa5a` P3-6w (QSA cell-mask helper + 6 тестів) · `b6f4aad` P3-8a pack-manifest
   тест · `63ee500`/`762946d` P3-8b pack-backed routed experts у `qwen4-greedy` ·
   `df720c6` P3-8a Qwen4 expert-pack reader · `e5da4e1` P4-M2 LoRA sidecar.
-- **Oracle-парність закріплена** трьома якорями (France top-5, `2+2=` 8 токенів, chat
-  `Hello`) у `tests/qwen4_parity.rs` (`#[ignore]`, `--release`).
+- **Oracle-парність закріплена** якорями (France top-5, `2+2=` 8 токенів, layer-input
+  40 шарів) у `tests/qwen4_parity.rs` (`#[ignore]`, `--release`; layer-input: шар 0
+  біт-ідентичний, worst rel 3.9% < 5% q8_1-бюджет). Робочий оракул на цьому боксі -
+  `S:/rust/GSV/target/live/oracle.exe`; `oracle_qwen4.exe` з llama-rs падає segfault
+  (перевірено 2026-12-12).
 - **Відкрито:** QSA на реальному >8k контексті не ганявся; vision/mmproj заблокований
   відсутністю ваг; PH-406/PH-1206 owner-gated; точна парність з llama.cpp (q8_1) опційна.
 - Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати;
