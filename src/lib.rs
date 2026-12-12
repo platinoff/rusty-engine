@@ -60,6 +60,7 @@ pub mod infer;
 pub mod kernel;
 pub mod loader;
 pub mod log;
+pub mod lora;
 pub mod model;
 pub mod moe;
 pub mod moe_expert_loader;
