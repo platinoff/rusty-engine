@@ -1,6 +1,20 @@
 # NEXT_SESSION_PROMPT — rusty-engine
 
-## Сталий стан (2026-12-09) — почати звідси
+## Сталий стан (2026-12-12) — почати звідси
+
+- **HEAD `5de4432`** (`P3-6w` QSA helper + docs), clean/pushed. Останні слайси:
+  `3fbfa5a` P3-6w (QSA cell-mask helper + 6 тестів) · `b6f4aad` P3-8a pack-manifest
+  тест · `63ee500`/`762946d` P3-8b pack-backed routed experts у `qwen4-greedy` ·
+  `df720c6` P3-8a Qwen4 expert-pack reader · `e5da4e1` P4-M2 LoRA sidecar.
+- **Oracle-парність закріплена** трьома якорями (France top-5, `2+2=` 8 токенів, chat
+  `Hello`) у `tests/qwen4_parity.rs` (`#[ignore]`, `--release`).
+- **Відкрито:** QSA на реальному >8k контексті не ганявся; vision/mmproj заблокований
+  відсутністю ваг; PH-406/PH-1206 owner-gated; точна парність з llama.cpp (q8_1) опційна.
+- Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати;
+  MSYS2 bash, не PowerShell.
+- Решта нижче - історія.
+
+## Архів сталого стану (2026-12-09)
 
 - **HEAD `fce7bb7`** (`P3-6u`: QSA indexer + block selection), clean/pushed.
   Цей же день пізніше: `9763e1e` P3-6t (batched-prefill скелет), `6d47629` P3-6s (LFU кеш
