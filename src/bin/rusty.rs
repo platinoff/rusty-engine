@@ -36,6 +36,7 @@ fn main() {
             println!("  run -m <model> -t <ids>   numeric-token greedy       (PH-306)");
             println!("  audit -m <model> -p <txt> ActivationAudit stats (json) (ECO-9.2 9.3a)");
             println!("  pack-mint -m <model> -t <tensor> -b <idx>|--all [--zero]  WSP pack lines (stdout) (ECO-9.2 9.3b)");
+            println!("  patch-stage <src.gguf> <pack.wsp> <dst.gguf>  stage a patched copy + hash manifest (P4-M3)");
             println!(
                 "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
             );
@@ -302,6 +303,7 @@ fn main() {
         Some("run") => run(args),
         Some("audit") => audit_cmd(args),
         Some("pack-mint") => pack_mint_cmd(args),
+        Some("patch-stage") => patch_stage_cmd(args),
         Some("serve") => serve_cmd(args),
         Some("heartbeat") => heartbeat_cmd(),
         Some("worker") => worker_cmd(args),
@@ -2479,6 +2481,50 @@ fn pack_mint_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
     }
     emit(blk);
     std::process::exit(0);
+}
+
+/// `rusty patch-stage <src.gguf> <pack.wsp> <dst.gguf>` — validate every WSP
+/// block against the base model, then stream a patched copy into `dst`.
+/// The base file is never modified (rollback = drop `dst`); the printed
+/// manifest carries the pack hash + patched block count for the audit trail.
+fn patch_stage_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
+    let (src, pack_file, dst) = match (args.next(), args.next(), args.next()) {
+        (Some(a), Some(b), Some(c)) if !a.is_empty() && !b.is_empty() && !c.is_empty() => (a, b, c),
+        _ => {
+            eprintln!("usage: rusty patch-stage <src.gguf> <pack.wsp> <dst.gguf>");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read_to_string(&pack_file) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("rusty patch-stage: read {pack_file}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let pack = match rusty_engine::patch::parse_wsp(&data) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rusty patch-stage: parse {pack_file}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let tensors: Vec<&str> = pack.tensor_names().into_iter().collect();
+    match rusty_engine::patch::stage_patch(Path::new(&src), Path::new(&dst), &pack) {
+        Ok(n) => {
+            println!(
+                "{{\"ok\":true,\"src\":\"{src}\",\"dst\":\"{dst}\",\"pack\":\"{pack_file}\",\"pack_sha256\":\"{}\",\"blocks_patched\":{n},\"tensors\":{:?}}}",
+                rusty_engine::patch::sha256_hex(data.as_bytes()),
+                tensors
+            );
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("rusty patch-stage: {e}");
+            let _ = std::fs::remove_file(&dst);
+            std::process::exit(1);
+        }
+    }
 }
 
 fn run<A: Iterator<Item = String>>(mut args: A) -> ! {
