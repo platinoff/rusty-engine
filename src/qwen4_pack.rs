@@ -9,7 +9,9 @@
 //! non-overlapping offsets, bounds and hashes. No model load, no MTP, no
 //! quality claim.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 use crate::moe_expert_loader::{ExpertGeometry, Q4_K_BLOCK_BYTES, Q_BLOCK_VALS};
 
@@ -212,6 +214,68 @@ pub fn read_qwen4_pack_expert<R: Read + Seek>(
     Ok((gate, up, down))
 }
 
+/// Disk-backed source over a Qwen4 pack directory: lazily parses each
+/// `manifest-LNN.json` and keeps one open handle per pack file, so the greedy
+/// loop pays the manifest parse once per layer, not once per expert read.
+pub struct Qwen4PackSource {
+    dir: PathBuf,
+    geometry: ExpertGeometry,
+    manifests: HashMap<usize, Vec<Qwen4PackExpert>>,
+    files: HashMap<String, std::fs::File>,
+}
+
+impl Qwen4PackSource {
+    pub fn new(dir: impl Into<PathBuf>, geometry: ExpertGeometry) -> Self {
+        Self {
+            dir: dir.into(),
+            geometry,
+            manifests: HashMap::new(),
+            files: HashMap::new(),
+        }
+    }
+
+    /// Manifest file path for a layer (`manifest-LNN.json`).
+    pub fn manifest_path(&self, layer: usize) -> PathBuf {
+        self.dir.join(format!("manifest-L{layer:02}.json"))
+    }
+
+    /// Parsed (and cached) manifest entries for one layer.
+    pub fn entries(&mut self, layer: usize) -> Result<&[Qwen4PackExpert], String> {
+        if !self.manifests.contains_key(&layer) {
+            let path = self.manifest_path(layer);
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let manifest: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let entries = parse_qwen4_pack_manifest(&manifest, layer, self.geometry)?;
+            self.manifests.insert(layer, entries);
+        }
+        Ok(self
+            .manifests
+            .get(&layer)
+            .map(Vec::as_slice)
+            .unwrap_or_default())
+    }
+
+    /// Verified gate/up/down bytes for one routed expert.
+    pub fn expert(&mut self, layer: usize, expert: usize) -> Result<ExpertRoleBytes, String> {
+        let entry = self
+            .entries(layer)?
+            .iter()
+            .find(|e| e.expert == expert)
+            .cloned()
+            .ok_or_else(|| format!("expert {expert} missing from layer {layer} pack manifest"))?;
+        if !self.files.contains_key(&entry.file) {
+            let path = self.dir.join(&entry.file);
+            let file =
+                std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.files.insert(entry.file.clone(), file);
+        }
+        let file = self.files.get_mut(&entry.file).unwrap();
+        read_qwen4_pack_expert(file, &entry)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,15 +430,91 @@ mod tests {
         });
         let text = std::fs::read_to_string(&path).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let entries = parse_qwen4_pack_manifest(
-            &manifest,
-            0,
-            ExpertGeometry {
-                d_model: 2048,
-                ffn: 512,
-            },
-        )
-        .unwrap();
+        let geometry = ExpertGeometry {
+            d_model: 2048,
+            ffn: 512,
+        };
+        let entries = parse_qwen4_pack_manifest(&manifest, 0, geometry).unwrap();
         assert_eq!(entries.len(), 256);
+        // End-to-end on the real artifact: verified read of expert 0.
+        let mut src = Qwen4PackSource::new(std::path::Path::new(&path).parent().unwrap(), geometry);
+        let (g, u, d) = src.expert(0, 0).unwrap();
+        assert_eq!(g.len(), ROLE_BYTES_REAL);
+        assert_eq!(u.len(), ROLE_BYTES_REAL);
+        assert_eq!(d.len(), ROLE_BYTES_REAL);
+    }
+
+    /// Q4_K bytes of one routed role in the real Qwen4 pack (512*2048 values).
+    const ROLE_BYTES_REAL: usize = (512 * 2048 / 256) * 144;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("qwen4-pack-tests")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_pack(dir: &std::path::Path, rec: &[u8]) -> Qwen4PackExpert {
+        let entry = entry_for(rec);
+        let manifest = serde_json::json!({
+            "alignment": 4096,
+            "bytes": rec.len(),
+            "entries": [{
+                "down_bytes": ROLE_BYTES,
+                "down_type": QWEN4_PACK_Q4K,
+                "expert": entry.expert,
+                "file": entry.file,
+                "gate_bytes": ROLE_BYTES,
+                "gate_type": QWEN4_PACK_Q4K,
+                "layer": entry.layer,
+                "len": 3 * ROLE_BYTES,
+                "offset": 0,
+                "payload_bytes": 3 * ROLE_BYTES,
+                "sha256": entry.sha256,
+                "up_bytes": ROLE_BYTES,
+                "up_type": QWEN4_PACK_Q4K,
+            }],
+        });
+        std::fs::write(dir.join("manifest-L00.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("experts-L00.pack"), rec).unwrap();
+        entry
+    }
+
+    #[test]
+    fn pack_source_reads_verified_expert_from_disk() {
+        let dir = scratch_dir("source-ok");
+        let rec = record();
+        let entry = write_pack(&dir, &rec);
+        let mut src = Qwen4PackSource::new(&dir, geometry());
+        assert_eq!(src.entries(0).unwrap().len(), 1);
+        let (g, u, d) = src.expert(0, 7).unwrap();
+        let rb = ROLE_BYTES as usize;
+        assert_eq!(g, rec[..rb]);
+        assert_eq!(u, rec[rb..2 * rb]);
+        assert_eq!(d, rec[2 * rb..]);
+        assert_eq!(entry.offset(), 0);
+    }
+
+    #[test]
+    fn pack_source_reports_missing_layer_and_expert() {
+        let dir = scratch_dir("source-missing");
+        write_pack(&dir, &record());
+        let mut src = Qwen4PackSource::new(&dir, geometry());
+        assert!(src.expert(0, 999).is_err());
+        assert!(src.expert(3, 0).is_err());
+    }
+
+    #[test]
+    fn pack_source_rejects_tampered_pack_file() {
+        let dir = scratch_dir("source-tampered");
+        let mut rec = record();
+        write_pack(&dir, &rec);
+        rec[0] ^= 0xff;
+        std::fs::write(dir.join("experts-L00.pack"), &rec).unwrap();
+        let mut src = Qwen4PackSource::new(&dir, geometry());
+        assert!(src.expert(0, 7).is_err());
     }
 }

@@ -891,6 +891,20 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let expert_bytes = (512 * n_embd / 256) * 144;
+    // Versus Qwen4 expert pack (P3-8): when RUSTY_EXPERT_PACK_DIR points at a
+    // pack directory, routed experts stream from the verified Q4_K pack
+    // (manifest-LNN + per-record sha256) instead of GGUF ranges. The GGUF
+    // range read stays the fail-open fallback.
+    let pack_source: RefCell<Option<rusty_engine::qwen4_pack::Qwen4PackSource>> =
+        RefCell::new(std::env::var("RUSTY_EXPERT_PACK_DIR").ok().map(|dir| {
+            rusty_engine::qwen4_pack::Qwen4PackSource::new(
+                dir,
+                rusty_engine::moe_expert_loader::ExpertGeometry {
+                    d_model: n_embd as u64,
+                    ffn: (expert_bytes as u64 * 256 / 144) / n_embd as u64,
+                },
+            )
+        }));
     // (last-use tick, use count, gate, up, down) weight bytes for one expert.
     type ExpertEntry = (u64, u32, Vec<u8>, Vec<u8>, Vec<u8>);
     let mut expert_cache: HashMap<(usize, usize), ExpertEntry> = HashMap::new();
@@ -909,9 +923,24 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             }
             expert_cache_misses += 1;
             let off = e * expert_bytes;
-            let g = read_range(names[0], off, expert_bytes);
-            let u = read_range(names[1], off, expert_bytes);
-            let d = read_range(names[2], off, expert_bytes);
+            let packed = match pack_source.borrow_mut().as_mut() {
+                Some(src) => match src.expert(layer, e) {
+                    Ok(triple) => Some(triple),
+                    Err(err) => {
+                        eprintln!("expert pack L{layer} E{e}: {err}; falling back to GGUF ranges");
+                        None
+                    }
+                },
+                None => None,
+            };
+            let (g, u, d) = match packed {
+                Some(triple) => triple,
+                None => (
+                    read_range(names[0], off, expert_bytes),
+                    read_range(names[1], off, expert_bytes),
+                    read_range(names[2], off, expert_bytes),
+                ),
+            };
             if expert_cache_k > 0 {
                 loop {
                     let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
