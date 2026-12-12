@@ -425,19 +425,25 @@ mod tests {
     #[test]
     #[ignore = "requires L:/gsv_mirror/models/gsv-versus-ai/qwen4-expert-pack; run with --ignored"]
     fn real_qwen4_pack_manifest_validates() {
-        let path = std::env::var("QWEN4_PACK_MANIFEST").unwrap_or_else(|_| {
-            "L:/gsv_mirror/models/gsv-versus-ai/qwen4-expert-pack/manifest-L00.json".into()
-        });
-        let text = std::fs::read_to_string(&path).unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dir = std::env::var("QWEN4_PACK_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                PathBuf::from("L:/gsv_mirror/models/gsv-versus-ai/qwen4-expert-pack")
+            });
         let geometry = ExpertGeometry {
             d_model: 2048,
             ffn: 512,
         };
-        let entries = parse_qwen4_pack_manifest(&manifest, 0, geometry).unwrap();
-        assert_eq!(entries.len(), 256);
+        // All 40 layers: 256 experts, Q4_K roles, aligned/non-overlapping offsets.
+        for layer in 0..40 {
+            let path = dir.join(format!("manifest-L{layer:02}.json"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let entries = parse_qwen4_pack_manifest(&manifest, layer, geometry).unwrap();
+            assert_eq!(entries.len(), 256, "layer {layer}");
+        }
         // End-to-end on the real artifact: verified read of expert 0.
-        let mut src = Qwen4PackSource::new(std::path::Path::new(&path).parent().unwrap(), geometry);
+        let mut src = Qwen4PackSource::new(&dir, geometry);
         let (g, u, d) = src.expert(0, 0).unwrap();
         assert_eq!(g.len(), ROLE_BYTES_REAL);
         assert_eq!(u.len(), ROLE_BYTES_REAL);
