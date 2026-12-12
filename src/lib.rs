@@ -72,6 +72,7 @@ pub mod q35;
 pub mod q35moe_topology;
 pub mod qmat;
 pub mod quant;
+pub mod qwen4_pack;
 pub mod qwen4exp;
 pub mod qwen4exp_contract;
 pub mod repack;
