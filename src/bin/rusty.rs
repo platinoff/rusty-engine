@@ -911,63 +911,73 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     let mut expert_cache_hits = 0usize;
     let mut expert_cache_misses = 0usize;
     let mut expert_cache_tick = 0u64;
-    let mut expert_triple =
-        |layer: usize, e: usize, names: [&str; 3]| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-            expert_cache_tick += 1;
-            let key = (layer, e);
-            if let Some((stamp, count, g, u, d)) = expert_cache.get_mut(&key) {
-                *stamp = expert_cache_tick;
-                *count += 1;
-                expert_cache_hits += 1;
-                return (g.clone(), u.clone(), d.clone());
-            }
-            expert_cache_misses += 1;
-            let off = e * expert_bytes;
-            let packed = match pack_source.borrow_mut().as_mut() {
-                Some(src) => match src.expert(layer, e) {
-                    Ok(triple) => Some(triple),
+    let mut expert_triple = |layer: usize,
+                             e: usize,
+                             names: [&str; 3]|
+     -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        expert_cache_tick += 1;
+        let key = (layer, e);
+        if let Some((stamp, count, g, u, d)) = expert_cache.get_mut(&key) {
+            *stamp = expert_cache_tick;
+            *count += 1;
+            expert_cache_hits += 1;
+            return (g.clone(), u.clone(), d.clone());
+        }
+        expert_cache_misses += 1;
+        let off = e * expert_bytes;
+        let packed = match pack_source.borrow_mut().as_mut() {
+            Some(src) => {
+                let t0 = std::time::Instant::now();
+                match src.expert(layer, e) {
+                    Ok(triple) => {
+                        let mut st = io_stats.borrow_mut();
+                        st.0 += (triple.0.len() + triple.1.len() + triple.2.len()) as u64;
+                        st.1 += t0.elapsed();
+                        Some(triple)
+                    }
                     Err(err) => {
                         eprintln!("expert pack L{layer} E{e}: {err}; falling back to GGUF ranges");
                         None
                     }
-                },
-                None => None,
-            };
-            let (g, u, d) = match packed {
-                Some(triple) => triple,
-                None => (
-                    read_range(names[0], off, expert_bytes),
-                    read_range(names[1], off, expert_bytes),
-                    read_range(names[2], off, expert_bytes),
-                ),
-            };
-            if expert_cache_k > 0 {
-                loop {
-                    let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
-                    if n_layer < expert_cache_k {
-                        break;
-                    }
-                    // LFU first (a frequently routed expert stays), LRU on ties.
-                    let victim = expert_cache
-                        .iter()
-                        .filter(|((l, _), _)| *l == layer)
-                        .min_by(|a, b| {
-                            let (_, (sa, ca, _, _, _)) = a;
-                            let (_, (sb, cb, _, _, _)) = b;
-                            ca.cmp(cb).then(sa.cmp(sb))
-                        })
-                        .map(|(k, _)| *k);
-                    match victim {
-                        Some(v) => {
-                            expert_cache.remove(&v);
-                        }
-                        None => break,
-                    }
                 }
-                expert_cache.insert(key, (expert_cache_tick, 1, g.clone(), u.clone(), d.clone()));
             }
-            (g, u, d)
+            None => None,
         };
+        let (g, u, d) = match packed {
+            Some(triple) => triple,
+            None => (
+                read_range(names[0], off, expert_bytes),
+                read_range(names[1], off, expert_bytes),
+                read_range(names[2], off, expert_bytes),
+            ),
+        };
+        if expert_cache_k > 0 {
+            loop {
+                let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
+                if n_layer < expert_cache_k {
+                    break;
+                }
+                // LFU first (a frequently routed expert stays), LRU on ties.
+                let victim = expert_cache
+                    .iter()
+                    .filter(|((l, _), _)| *l == layer)
+                    .min_by(|a, b| {
+                        let (_, (sa, ca, _, _, _)) = a;
+                        let (_, (sb, cb, _, _, _)) = b;
+                        ca.cmp(cb).then(sa.cmp(sb))
+                    })
+                    .map(|(k, _)| *k);
+                match victim {
+                    Some(v) => {
+                        expert_cache.remove(&v);
+                    }
+                    None => break,
+                }
+            }
+            expert_cache.insert(key, (expert_cache_tick, 1, g.clone(), u.clone(), d.clone()));
+        }
+        (g, u, d)
+    };
 
     let mut generated: Vec<u32> = Vec::new();
     let total = ids.len() + max_new;
