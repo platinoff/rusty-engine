@@ -69,6 +69,52 @@ fn greedy_top5_matches_llama_cpp_oracle() {
     );
 }
 
+/// Run the France prompt with an optional SSD state dir (`ES-3-c`), returning
+/// stdout + stderr so the caller can see the cache hit/store lines.
+fn run_greedy_state(dir: Option<&std::path::Path>) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rusty"));
+    cmd.args(["qwen4-greedy", MODEL, "The capital of France is", "4", "40"]);
+    if let Some(d) = dir {
+        cmd.env("RUSTY_QWEN4_STATE_DIR", d);
+    }
+    let out = cmd.output().expect("run rusty qwen4-greedy");
+    assert!(
+        out.status.success(),
+        "greedy failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// ES-3-c: a second run restores the post-prefill state from disk and must
+/// continue bit-exactly like the first (fresh prefill) run.
+#[test]
+#[ignore = "needs the 30 GB Qwen4 split GGUF; run with --release --ignored"]
+fn state_cache_reuse_matches_fresh_prefill() {
+    if !std::path::Path::new(MODEL).exists() {
+        eprintln!("skip: {MODEL} not present");
+        return;
+    }
+    let dir = std::path::Path::new("target/live/qwen4_state_test");
+    let _ = std::fs::remove_dir_all(dir);
+    let first = run_greedy_state(Some(dir));
+    assert!(first.contains("state cache: stored"), "first run: {first}");
+    let second = run_greedy_state(Some(dir));
+    assert!(second.contains("state cache: hit"), "second run: {second}");
+    assert!(!second.contains("state cache: stored"));
+    let keep = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.contains("gen pos=") || l.starts_with("FULL="))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(keep(&first), keep(&second), "cached continuation diverged");
+}
+
 /// ES-1 acceptance: the batched layer-outer prefill must land on the same
 /// final top-5 as the token-outer reference order.
 #[test]

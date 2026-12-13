@@ -9,6 +9,13 @@
   GGUF, 64-токенний промпт: фінальний top5 ідентичний `[561 733 1061 271 357]`
   (score 16.8055); wall **320 → 218 s**, I/O **133.9 → 73.8 GB**. QSA >8k тепер доступний
   для виміру. Наступні ES: ES-3 (Strata read-only review), ES-2 (MCP docs slice).
+- **ES-3-c prompt-state reuse** (opt-in `RUSTY_QWEN4_STATE_DIR`, off by default):
+  post-prefill стан (останній residual, GDN/conv, KV, QSA indexer, PLE history)
+  зберігається у `{key}.q4state` (atomic tmp+rename, 512 MiB cap, geometry-check) і
+  відновлюється на повторному промпті — prefill пропускається. Реальний тест
+  `state_cache_reuse_matches_fresh_prefill` зелений (store → hit → біт-ідентичне
+  greedy-продовження); чужий/битий файл → звичайний prefill. Дефолт вимкнений, щоб
+  A/B-заміри не кешувались непомітно.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
