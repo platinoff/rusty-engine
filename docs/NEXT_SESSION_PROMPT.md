@@ -9,6 +9,13 @@
   GGUF, 64-токенний промпт: фінальний top5 ідентичний `[561 733 1061 271 357]`
   (score 16.8055); wall **320 → 218 s**, I/O **133.9 → 73.8 GB**. QSA >8k тепер доступний
   для виміру. Наступні ES: ES-3 (Strata read-only review), ES-2 (MCP docs slice).
+- **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
+  8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
+  **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
+  **146 s / 27.1 GB** (hits 2211 — +253 hits у генерації, але 640 preload-читань).
+  Greedy-вихід ідентичний у всіх трьох. Приріст від seed vs LFU = **0%**, від кеша
+  vs none = 3.3% — обидва нижче 5%-порогу. OS page cache вже віддає miss-и, а
+  додаткове preload з'їдає виграш. Повторювати лише на іншому залізі/з строгішим дизайном.
 - **HEAD `171f0e1`** (`test(qwen4exp): >8k-cell QSA mask coverage`), clean/pushed на старті
   сесії 2026-12-13. Останні слайси:
   `3fbfa5a` P3-6w (QSA cell-mask helper + 6 тестів) · `b6f4aad` P3-8a pack-manifest

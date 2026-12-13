@@ -913,73 +913,83 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     let mut expert_cache_hits = 0usize;
     let mut expert_cache_misses = 0usize;
     let mut expert_cache_tick = 0u64;
-    let mut expert_triple = |layer: usize,
-                             e: usize,
-                             names: [&str; 3]|
-     -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        expert_cache_tick += 1;
-        let key = (layer, e);
-        if let Some((stamp, count, g, u, d)) = expert_cache.get_mut(&key) {
-            *stamp = expert_cache_tick;
-            *count += 1;
-            expert_cache_hits += 1;
-            return (g.clone(), u.clone(), d.clone());
-        }
-        expert_cache_misses += 1;
-        let off = e * expert_bytes;
-        let packed = match pack_source.borrow_mut().as_mut() {
-            Some(src) => {
-                let t0 = std::time::Instant::now();
-                match src.expert(layer, e) {
-                    Ok(triple) => {
-                        let mut st = io_stats.borrow_mut();
-                        st.0 += (triple.0.len() + triple.1.len() + triple.2.len()) as u64;
-                        st.1 += t0.elapsed();
-                        Some(triple)
-                    }
-                    Err(err) => {
-                        eprintln!("expert pack L{layer} E{e}: {err}; falling back to GGUF ranges");
-                        None
-                    }
-                }
+    // ES-7 bounded experiment: after the prompt pass, reseed the cache from the
+    // prompt routing histogram (KTransformers-style placement) and pin the seeds
+    // through generation. Off by default; needs RUSTY_EXPERT_CACHE_PER_LAYER.
+    let seed_experts = std::env::var_os("RUSTY_EXPERT_SEED").is_some();
+    let route_hist: RefCell<Vec<Vec<u64>>> = RefCell::new(vec![vec![0u64; 256]; layers]);
+    let pinned: RefCell<std::collections::HashSet<(usize, usize)>> =
+        RefCell::new(std::collections::HashSet::new());
+    // RefCell so the ES-7 seed pass can borrow it between step_layer calls.
+    let expert_triple = RefCell::new(
+        |layer: usize, e: usize, names: [&str; 3]| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+            expert_cache_tick += 1;
+            let key = (layer, e);
+            if let Some((stamp, count, g, u, d)) = expert_cache.get_mut(&key) {
+                *stamp = expert_cache_tick;
+                *count += 1;
+                expert_cache_hits += 1;
+                return (g.clone(), u.clone(), d.clone());
             }
-            None => None,
-        };
-        let (g, u, d) = match packed {
-            Some(triple) => triple,
-            None => (
-                read_range(names[0], off, expert_bytes),
-                read_range(names[1], off, expert_bytes),
-                read_range(names[2], off, expert_bytes),
-            ),
-        };
-        if expert_cache_k > 0 {
-            loop {
-                let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
-                if n_layer < expert_cache_k {
-                    break;
-                }
-                // LFU first (a frequently routed expert stays), LRU on ties.
-                let victim = expert_cache
-                    .iter()
-                    .filter(|((l, _), _)| *l == layer)
-                    .min_by(|a, b| {
-                        let (_, (sa, ca, _, _, _)) = a;
-                        let (_, (sb, cb, _, _, _)) = b;
-                        ca.cmp(cb).then(sa.cmp(sb))
-                    })
-                    .map(|(k, _)| *k);
-                match victim {
-                    Some(v) => {
-                        expert_cache.remove(&v);
+            expert_cache_misses += 1;
+            let off = e * expert_bytes;
+            let packed = match pack_source.borrow_mut().as_mut() {
+                Some(src) => {
+                    let t0 = std::time::Instant::now();
+                    match src.expert(layer, e) {
+                        Ok(triple) => {
+                            let mut st = io_stats.borrow_mut();
+                            st.0 += (triple.0.len() + triple.1.len() + triple.2.len()) as u64;
+                            st.1 += t0.elapsed();
+                            Some(triple)
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "expert pack L{layer} E{e}: {err}; falling back to GGUF ranges"
+                            );
+                            None
+                        }
                     }
-                    None => break,
                 }
+                None => None,
+            };
+            let (g, u, d) = match packed {
+                Some(triple) => triple,
+                None => (
+                    read_range(names[0], off, expert_bytes),
+                    read_range(names[1], off, expert_bytes),
+                    read_range(names[2], off, expert_bytes),
+                ),
+            };
+            if expert_cache_k > 0 {
+                loop {
+                    let n_layer = expert_cache.keys().filter(|(l, _)| *l == layer).count();
+                    if n_layer < expert_cache_k {
+                        break;
+                    }
+                    // LFU first (a frequently routed expert stays), LRU on ties.
+                    let victim = expert_cache
+                        .iter()
+                        .filter(|((l, _), _)| *l == layer)
+                        .filter(|(k, _)| !pinned.borrow().contains(k))
+                        .min_by(|a, b| {
+                            let (_, (sa, ca, _, _, _)) = a;
+                            let (_, (sb, cb, _, _, _)) = b;
+                            ca.cmp(cb).then(sa.cmp(sb))
+                        })
+                        .map(|(k, _)| *k);
+                    match victim {
+                        Some(v) => {
+                            expert_cache.remove(&v);
+                        }
+                        None => break,
+                    }
+                }
+                expert_cache.insert(key, (expert_cache_tick, 1, g.clone(), u.clone(), d.clone()));
             }
-            expert_cache.insert(key, (expert_cache_tick, 1, g.clone(), u.clone(), d.clone()));
-        }
-        (g, u, d)
-    };
+            (g, u, d)
+        },
+    );
 
     let mut generated: Vec<u32> = Vec::new();
     let total = ids.len() + max_new;
@@ -1514,12 +1524,18 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             *w /= sum;
         }
         cb_dump(pos, layer, "ffn_moe_weights_norm", &wts);
+        if seed_experts && pos < ids.len() {
+            let mut hist = route_hist.borrow_mut();
+            for &e in topk.iter() {
+                hist[layer][e] += 1;
+            }
+        }
         if std::env::var_os("RUSTY_ROUTE_LOG").is_some() {
             eprintln!("route pos={pos} layer={layer} topk={:?}", topk);
         }
         let mut moe_out = vec![0.0f32; n_embd];
         for (j, &e) in topk.iter().enumerate() {
-            let (g0, u0, d0) = expert_triple(
+            let (g0, u0, d0) = (expert_triple.borrow_mut())(
                 layer,
                 e,
                 [
@@ -1658,6 +1674,39 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 let r = std::mem::take(&mut residuals[pos]);
                 residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids, None);
             }
+        }
+    }
+
+    if seed_experts {
+        if expert_cache_k == 0 {
+            eprintln!("expert seed: RUSTY_EXPERT_CACHE_PER_LAYER=0, nothing to seed");
+        } else {
+            let hist = route_hist.borrow();
+            let mut seeded = 0usize;
+            for layer in 0..layers {
+                let mut order: Vec<usize> = (0..256).collect();
+                order.sort_by(|&a, &b| hist[layer][b].cmp(&hist[layer][a]));
+                for &e in order.iter().take(expert_cache_k) {
+                    if hist[layer][e] == 0 {
+                        continue;
+                    }
+                    let _ = (expert_triple.borrow_mut())(
+                        layer,
+                        e,
+                        [
+                            tn_ffn_gate_exps(layer).as_str(),
+                            tn_ffn_up_exps(layer).as_str(),
+                            tn_ffn_down_exps(layer).as_str(),
+                        ],
+                    );
+                    pinned.borrow_mut().insert((layer, e));
+                    seeded += 1;
+                }
+            }
+            drop(hist);
+            eprintln!(
+                "expert seed: {seeded} experts preloaded from the prompt histogram (K={expert_cache_k})"
+            );
         }
     }
 
