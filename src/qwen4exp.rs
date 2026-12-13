@@ -209,6 +209,59 @@ pub fn hc_combine(
 #[cfg(test)]
 mod hc_tests {
     use super::*;
+
+    fn bf16_bytes(vals: &[f32]) -> Vec<u8> {
+        vals.iter()
+            .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn hc_mix_rows_matches_1tok_per_row() {
+        let n_embd = 4usize;
+        let hc = 2usize;
+        let hc_lr = 2usize;
+        let hc_dim = n_embd * hc;
+        let norm_w: Vec<f32> = (0..hc_dim).map(|i| 0.5 + i as f32 * 0.1).collect();
+        let down_vals: Vec<f32> = (0..(hc_lr + hc) * hc_dim)
+            .map(|i| ((i * 7 % 11) as f32 - 5.0) * 0.1)
+            .collect();
+        let up_vals: Vec<f32> = (0..hc_dim * hc_lr)
+            .map(|i| ((i * 5 % 13) as f32 - 6.0) * 0.05)
+            .collect();
+        let down_w = bf16_bytes(&down_vals);
+        let up_w = bf16_bytes(&up_vals);
+        let rows = 3usize;
+        let x: Vec<f32> = (0..rows * hc_dim)
+            .map(|i| (i as f32 * 0.37).sin())
+            .collect();
+        let (mixed_all, inject_all) =
+            hc_mix_rows(&x, rows, &norm_w, &down_w, &up_w, n_embd, hc, hc_lr);
+        for r in 0..rows {
+            let (mixed, inject) = hc_mix_1tok(
+                &x[r * hc_dim..(r + 1) * hc_dim],
+                &norm_w,
+                &down_w,
+                &up_w,
+                n_embd,
+                hc,
+                hc_lr,
+            );
+            for i in 0..n_embd {
+                assert!(
+                    (mixed_all[r * n_embd + i] - mixed[i]).abs() < 1e-5,
+                    "row {r} mixed[{i}]"
+                );
+            }
+            for i in 0..hc {
+                assert!(
+                    (inject_all[r * hc + i] - inject[i]).abs() < 1e-5,
+                    "row {r} inject[{i}]"
+                );
+            }
+        }
+    }
+
     #[test]
     fn hc_mean_collapse_averages_streams() {
         // n_embd=2,hc=2,t=1 => [s0,s1] where s0=[1,2], s1=[3,4] => mean [2,3]
@@ -335,6 +388,31 @@ pub fn matvec_auto(w: &[u8], m: usize, n: usize, x: &[f32]) -> Vec<f32> {
     );
 }
 
+/// Batched counterpart of [`matvec_auto`]: `W[m×n] · X[rows×n] → Out[rows×m]`.
+///
+/// Q8_0 weights go through the batched [`crate::kernel::matmul_q8_0_dispatch`], which
+/// dequantizes each weight row once per activation tile instead of once per token.
+/// BF16 has no batched kernel yet, so it falls back to one [`matvec_auto`] per row.
+pub fn matmul_auto(w: &[u8], m: usize, n: usize, x: &[f32], rows: usize) -> Vec<f32> {
+    let q8_bytes = (m * n / 32) * 34;
+    let bf16_bytes = m * n * 2;
+    if w.len() == q8_bytes {
+        return crate::kernel::matmul_q8_0_dispatch(w, m, n, x, rows);
+    }
+    if w.len() == bf16_bytes {
+        debug_assert_eq!(x.len(), rows * n, "matmul_auto: X rows × n");
+        let mut out = Vec::with_capacity(rows * m);
+        for r in 0..rows {
+            out.extend(matvec_auto(w, m, n, &x[r * n..(r + 1) * n]));
+        }
+        return out;
+    }
+    let wlen = w.len();
+    panic!(
+        "matmul_auto: unsupported bytes={wlen} for m={m} n={n} rows={rows} (q8={q8_bytes} bf16={bf16_bytes})"
+    );
+}
+
 /// Minimal 1-token HC mix (no fused op). Returns (`mixed[n_embd]`, `inject[hc]`).
 /// x: residual `[n_embd*hc]`, norm_w `[n_embd*hc]`, down_inject_w: Q8_0/BF16 bytes `[260 rows x 8192]`, up_w: Q8_0/BF16 bytes `[256 rows x 8192]`.
 pub fn hc_mix_1tok(
@@ -389,6 +467,73 @@ pub fn hc_mix_1tok(
     }
     for v in mixed.iter_mut() {
         *v *= inv_hc;
+    }
+    (mixed, inject)
+}
+
+/// Batched [`hc_mix_1tok`] over `rows` residuals: returns (`mixed[rows*n_embd]`,
+/// `inject[rows*hc]`), row-major. The two dense projections go through
+/// [`matmul_auto`] so a prefill pass dequantizes them once for the whole prompt;
+/// the per-row norm, sigmoid/silu and stream collapse stay scalar and identical
+/// to the 1-token order.
+#[allow(clippy::too_many_arguments)]
+pub fn hc_mix_rows(
+    x: &[f32],
+    rows: usize,
+    norm_w: &[f32],
+    down_inject_w: &[u8],
+    up_w: &[u8],
+    n_embd: usize,
+    hc: usize,
+    hc_lr: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let hc_dim = n_embd * hc;
+    debug_assert_eq!(x.len(), rows * hc_dim, "hc_mix_rows: X rows × hc_dim");
+    // grouped RMSNorm: per row, per stream.
+    let mut xn = vec![0.0f32; rows * hc_dim];
+    for r in 0..rows {
+        let xr = &x[r * hc_dim..(r + 1) * hc_dim];
+        let xnr = &mut xn[r * hc_dim..(r + 1) * hc_dim];
+        for c in 0..hc {
+            let mut ss = 0.0f32;
+            for i in 0..n_embd {
+                let v = xr[c * n_embd + i];
+                ss += v * v;
+            }
+            let inv = 1.0 / ((ss / n_embd as f32) + 1e-6).sqrt();
+            for i in 0..n_embd {
+                let idx = c * n_embd + i;
+                xnr[idx] = xr[idx] * inv * norm_w[idx];
+            }
+        }
+    }
+    let di = matmul_auto(down_inject_w, hc_lr + hc, hc_dim, &xn, rows);
+    let inv_hc = 1.0 / hc as f32;
+    let mut lo_all = vec![0.0f32; rows * hc_lr];
+    let mut inject = vec![0.0f32; rows * hc];
+    for r in 0..rows {
+        for i in 0..hc_lr {
+            let v = di[r * (hc_lr + hc) + i] * inv_hc;
+            lo_all[r * hc_lr + i] = v / (1.0 + (-v).exp());
+        }
+        for i in 0..hc {
+            inject[r * hc + i] = di[r * (hc_lr + hc) + hc_lr + i] * inv_hc;
+        }
+    }
+    let gate_all = matmul_auto(up_w, hc_dim, hc_lr, &lo_all, rows);
+    let mut mixed = vec![0.0f32; rows * n_embd];
+    for r in 0..rows {
+        let xnr = &xn[r * hc_dim..(r + 1) * hc_dim];
+        let gr = &gate_all[r * hc_dim..(r + 1) * hc_dim];
+        for c in 0..hc {
+            for i in 0..n_embd {
+                let idx = c * n_embd + i;
+                mixed[r * n_embd + i] += xnr[idx] * (1.0 / (1.0 + (-gr[idx]).exp()));
+            }
+        }
+        for v in mixed[r * n_embd..(r + 1) * n_embd].iter_mut() {
+            *v *= inv_hc;
+        }
     }
     (mixed, inject)
 }

@@ -12,10 +12,18 @@ use std::process::Command;
 const MODEL: &str = "data/models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf";
 
 fn run_greedy() -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_rusty"))
-        .args(["qwen4-greedy", MODEL, "The capital of France is", "1", "40"])
-        .output()
-        .expect("run rusty qwen4-greedy");
+    run_greedy_env(None)
+}
+
+/// Same France prompt; `batch` sets `RUSTY_BATCH_PREFILL` (layer-outer with
+/// batched dense projections) when given.
+fn run_greedy_env(batch: Option<&str>) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rusty"));
+    cmd.args(["qwen4-greedy", MODEL, "The capital of France is", "1", "40"]);
+    if let Some(v) = batch {
+        cmd.env("RUSTY_BATCH_PREFILL", v);
+    }
+    let out = cmd.output().expect("run rusty qwen4-greedy");
     assert!(
         out.status.success(),
         "greedy failed: {}",
@@ -24,14 +32,8 @@ fn run_greedy() -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-#[test]
-#[ignore = "needs the 30 GB Qwen4 split GGUF; run with --release --ignored"]
-fn greedy_top5_matches_llama_cpp_oracle() {
-    if !std::path::Path::new(MODEL).exists() {
-        eprintln!("skip: {MODEL} not present");
-        return;
-    }
-    let stdout = run_greedy();
+/// Top-5 token ids in rank order from the `top5=[id:score ...]` line.
+fn top5_ids(stdout: &str) -> Vec<String> {
     let line = stdout
         .lines()
         .find(|l| l.contains("top5=["))
@@ -44,16 +46,41 @@ fn greedy_top5_matches_llama_cpp_oracle() {
         .split(']')
         .next()
         .unwrap();
-    let ids: Vec<&str> = inner
+    inner
         .split_whitespace()
-        .map(|t| t.split(':').next().unwrap())
-        .collect();
+        .map(|t| t.split(':').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the 30 GB Qwen4 split GGUF; run with --release --ignored"]
+fn greedy_top5_matches_llama_cpp_oracle() {
+    if !std::path::Path::new(MODEL).exists() {
+        eprintln!("skip: {MODEL} not present");
+        return;
+    }
+    let stdout = run_greedy();
+    let ids = top5_ids(&stdout);
     // Oracle anchor: llama.cpp qwen4exp, same ids [760,6511,314,9338,369].
     assert_eq!(
         ids,
         ["11751", "3750", "1259", "31586", "7201"],
-        "line={line}"
+        "stdout={stdout}"
     );
+}
+
+/// ES-1 acceptance: the batched layer-outer prefill must land on the same
+/// final top-5 as the token-outer reference order.
+#[test]
+#[ignore = "needs the 30 GB Qwen4 split GGUF; run with --release --ignored"]
+fn batched_prefill_matches_token_outer_top5() {
+    if !std::path::Path::new(MODEL).exists() {
+        eprintln!("skip: {MODEL} not present");
+        return;
+    }
+    let reference = top5_ids(&run_greedy());
+    let batched = top5_ids(&run_greedy_env(Some("1")));
+    assert_eq!(batched, reference, "batched top5 diverged from token-outer");
 }
 
 #[test]

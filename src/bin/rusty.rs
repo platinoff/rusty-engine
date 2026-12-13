@@ -1007,11 +1007,34 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         }
     };
 
+    // Batched-prompt precompute (ES-1): dense stateless projections hoisted out of
+    // the per-token loop when RUSTY_BATCH_PREFILL is set. GDN conv/state, KV append,
+    // QSA pooling and the MoE routing stay token-ordered inside step_layer.
+    #[derive(Clone)]
+    enum AttnProj {
+        Recurrent {
+            qkv_out: Vec<f32>,
+        },
+        FullAttn {
+            q_full: Vec<f32>,
+            k_cur: Vec<f32>,
+            v_cur: Vec<f32>,
+            idx_k_raw: Vec<f32>,
+            idx_q_all: Vec<f32>,
+        },
+    }
+    struct Precomputed {
+        hc_mixed: Vec<f32>,
+        hc_inject: Vec<f32>,
+        proj: AttnProj,
+    }
+
     let mut step_layer = |mut residual: Vec<f32>,
                           layer: usize,
                           pos: usize,
                           token_id: usize,
-                          all_ids: &[u32]|
+                          all_ids: &[u32],
+                          pre: Option<&Precomputed>|
      -> Vec<f32> {
         if dump_path.is_some() && pos < ids.len() {
             for i in 0..n_embd {
@@ -1076,20 +1099,31 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             }
         }
         let kind = layer_kind(layer);
-        let hc_norm = read_f32(&tn_hc_attn_norm(layer));
-        let hc_down = read_bytes(&tn_hc_attn_down_inject(layer));
-        let hc_up = read_bytes(&tn_hc_attn_up(layer));
-        let (mixed, inject) = rusty_engine::qwen4exp::hc_mix_1tok(
-            &residual, &hc_norm, &hc_down, &hc_up, n_embd, 4, 256,
-        );
+        let (mixed, inject) = match pre {
+            Some(p) => (p.hc_mixed.clone(), p.hc_inject.clone()),
+            None => {
+                let hc_norm = read_f32(&tn_hc_attn_norm(layer));
+                let hc_down = read_bytes(&tn_hc_attn_down_inject(layer));
+                let hc_up = read_bytes(&tn_hc_attn_up(layer));
+                rusty_engine::qwen4exp::hc_mix_1tok(
+                    &residual, &hc_norm, &hc_down, &hc_up, n_embd, 4, 256,
+                )
+            }
+        };
         cb_dump(pos, layer, "hc_mixed_attn", &mixed);
         cb_dump(pos, layer, "hc_inject_attn", &inject);
 
         let attn_linear = match kind {
             Qwen4ExpLayerKind::Recurrent => {
-                let qkv_bytes = read_bytes(&tn_attn_qkv_gate(layer));
-                let qkv_out =
-                    rusty_engine::kernel::matvec_q8_0_dispatch(&qkv_bytes, 12288, n_embd, &mixed);
+                let qkv_out = match pre.map(|p| &p.proj) {
+                    Some(AttnProj::Recurrent { qkv_out }) => qkv_out.clone(),
+                    _ => {
+                        let qkv_bytes = read_bytes(&tn_attn_qkv_gate(layer));
+                        rusty_engine::kernel::matvec_q8_0_dispatch(
+                            &qkv_bytes, 12288, n_embd, &mixed,
+                        )
+                    }
+                };
                 let (qkv_mixed, z) = rusty_engine::qwen4exp::split_qkvz(&qkv_out, 8192, 4096, 1);
                 cb_dump(pos, layer, "linear_attn_qkvz", &qkv_out);
                 cb_dump(pos, layer, "linear_attn_qkv_mixed", &qkv_mixed);
@@ -1209,13 +1243,25 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 out
             }
             Qwen4ExpLayerKind::FullAttn => {
-                let q_w = read_bytes(&tn_attn_q(layer));
-                let k_w = read_bytes(&tn_attn_k(layer));
-                let v_w = read_bytes(&tn_attn_v(layer));
                 let o_w = read_bytes(&tn_attn_output(layer));
-                let q_full = rusty_engine::kernel::matvec_q8_0_dispatch(&q_w, 8192, n_embd, &mixed);
-                let k_cur = rusty_engine::kernel::matvec_q8_0_dispatch(&k_w, 512, n_embd, &mixed);
-                let v_cur = rusty_engine::kernel::matvec_q8_0_dispatch(&v_w, 512, n_embd, &mixed);
+                let (q_full, k_cur, v_cur) = match pre.map(|p| &p.proj) {
+                    Some(AttnProj::FullAttn {
+                        q_full,
+                        k_cur,
+                        v_cur,
+                        ..
+                    }) => (q_full.clone(), k_cur.clone(), v_cur.clone()),
+                    _ => {
+                        let q_w = read_bytes(&tn_attn_q(layer));
+                        let k_w = read_bytes(&tn_attn_k(layer));
+                        let v_w = read_bytes(&tn_attn_v(layer));
+                        (
+                            rusty_engine::kernel::matvec_q8_0_dispatch(&q_w, 8192, n_embd, &mixed),
+                            rusty_engine::kernel::matvec_q8_0_dispatch(&k_w, 512, n_embd, &mixed),
+                            rusty_engine::kernel::matvec_q8_0_dispatch(&v_w, 512, n_embd, &mixed),
+                        )
+                    }
+                };
                 let qn_w = read_f32(&tn_attn_q_norm(layer));
                 let kn_w = read_f32(&tn_attn_k_norm(layer));
                 // norm k + RoPE
@@ -1255,12 +1301,15 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 let idx_dim = 128usize;
                 let idx_k_norm = read_f32(&tn_indexer_k_norm(layer));
                 let idx_q_norm = read_f32(&tn_indexer_q_norm(layer));
-                let k_raw = rusty_engine::qwen4exp::matvec_auto(
-                    &read_bytes(&tn_indexer_k_proj(layer)),
-                    idx_dim,
-                    n_embd,
-                    &mixed,
-                );
+                let k_raw = match pre.map(|p| &p.proj) {
+                    Some(AttnProj::FullAttn { idx_k_raw, .. }) => idx_k_raw.clone(),
+                    _ => rusty_engine::qwen4exp::matvec_auto(
+                        &read_bytes(&tn_indexer_k_proj(layer)),
+                        idx_dim,
+                        n_embd,
+                        &mixed,
+                    ),
+                };
                 idx_k_raw[layer].push(k_raw.clone());
                 let n_cells = idx_k_raw[layer].len();
                 if n_cells % 4 == 0 {
@@ -1288,12 +1337,15 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     );
                     idx_pooled[layer].push(pooled);
                 }
-                let q_all = rusty_engine::qwen4exp::matvec_auto(
-                    &read_bytes(&tn_indexer_q_proj(layer)),
-                    4 * idx_dim,
-                    n_embd,
-                    &mixed,
-                );
+                let q_all = match pre.map(|p| &p.proj) {
+                    Some(AttnProj::FullAttn { idx_q_all, .. }) => idx_q_all.clone(),
+                    _ => rusty_engine::qwen4exp::matvec_auto(
+                        &read_bytes(&tn_indexer_q_proj(layer)),
+                        4 * idx_dim,
+                        n_embd,
+                        &mixed,
+                    ),
+                };
                 let mut idx_q = vec![0.0f32; 4 * idx_dim];
                 for h in 0..4 {
                     let base = h * idx_dim;
@@ -1522,17 +1574,89 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         })
         .collect();
     if std::env::var_os("RUSTY_BATCH_PREFILL").is_some() {
+        // Layer-outer with batched dense projections: for each layer every prompt
+        // token's residual input is known, so the HC mix and the stateless
+        // attention/indexer projections run as one matmul over all rows. The
+        // token loop then only does the stateful part (GDN, KV, QSA, MoE).
+        let rows = ids.len();
+        let ple_layer = ple_static.as_ref().map(|(pl, ..)| *pl);
         for layer in 0..layers {
-            for pos in 0..ids.len() {
+            // PLE runs before the layer's first HC mix and is stateful per token,
+            // so this one layer keeps the token-ordered path.
+            if Some(layer) == ple_layer {
+                for pos in 0..rows {
+                    let r = std::mem::take(&mut residuals[pos]);
+                    residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids, None);
+                }
+                continue;
+            }
+            let hc_norm = read_f32(&tn_hc_attn_norm(layer));
+            let hc_down = read_bytes(&tn_hc_attn_down_inject(layer));
+            let hc_up = read_bytes(&tn_hc_attn_up(layer));
+            let mut res_flat = Vec::with_capacity(rows * n_embd * 4);
+            for r in &residuals {
+                res_flat.extend_from_slice(r);
+            }
+            let (mixed_all, inject_all) = rusty_engine::qwen4exp::hc_mix_rows(
+                &res_flat, rows, &hc_norm, &hc_down, &hc_up, n_embd, 4, 256,
+            );
+            let projs: Vec<AttnProj> = match layer_kind(layer) {
+                Qwen4ExpLayerKind::Recurrent => {
+                    let qkv_bytes = read_bytes(&tn_attn_qkv_gate(layer));
+                    let out = rusty_engine::kernel::matmul_q8_0_dispatch(
+                        &qkv_bytes, 12288, n_embd, &mixed_all, rows,
+                    );
+                    (0..rows)
+                        .map(|r| AttnProj::Recurrent {
+                            qkv_out: out[r * 12288..(r + 1) * 12288].to_vec(),
+                        })
+                        .collect()
+                }
+                Qwen4ExpLayerKind::FullAttn => {
+                    let q_w = read_bytes(&tn_attn_q(layer));
+                    let k_w = read_bytes(&tn_attn_k(layer));
+                    let v_w = read_bytes(&tn_attn_v(layer));
+                    let q_all = rusty_engine::kernel::matmul_q8_0_dispatch(
+                        &q_w, 8192, n_embd, &mixed_all, rows,
+                    );
+                    let k_all = rusty_engine::kernel::matmul_q8_0_dispatch(
+                        &k_w, 512, n_embd, &mixed_all, rows,
+                    );
+                    let v_all = rusty_engine::kernel::matmul_q8_0_dispatch(
+                        &v_w, 512, n_embd, &mixed_all, rows,
+                    );
+                    let ik_w = read_bytes(&tn_indexer_k_proj(layer));
+                    let iq_w = read_bytes(&tn_indexer_q_proj(layer));
+                    let ik_all =
+                        rusty_engine::qwen4exp::matmul_auto(&ik_w, 128, n_embd, &mixed_all, rows);
+                    let iq_all =
+                        rusty_engine::qwen4exp::matmul_auto(&iq_w, 512, n_embd, &mixed_all, rows);
+                    (0..rows)
+                        .map(|r| AttnProj::FullAttn {
+                            q_full: q_all[r * 8192..(r + 1) * 8192].to_vec(),
+                            k_cur: k_all[r * 512..(r + 1) * 512].to_vec(),
+                            v_cur: v_all[r * 512..(r + 1) * 512].to_vec(),
+                            idx_k_raw: ik_all[r * 128..(r + 1) * 128].to_vec(),
+                            idx_q_all: iq_all[r * 512..(r + 1) * 512].to_vec(),
+                        })
+                        .collect()
+                }
+            };
+            for pos in 0..rows {
+                let pre = Precomputed {
+                    hc_mixed: mixed_all[pos * n_embd..(pos + 1) * n_embd].to_vec(),
+                    hc_inject: inject_all[pos * 4..(pos + 1) * 4].to_vec(),
+                    proj: projs[pos].clone(),
+                };
                 let r = std::mem::take(&mut residuals[pos]);
-                residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids);
+                residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids, Some(&pre));
             }
         }
     } else {
         for pos in 0..ids.len() {
             for layer in 0..layers {
                 let r = std::mem::take(&mut residuals[pos]);
-                residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids);
+                residuals[pos] = step_layer(r, layer, pos, ids[pos] as usize, &all_ids, None);
             }
         }
     }
@@ -1557,7 +1681,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 r[c * n_embd..(c + 1) * n_embd].copy_from_slice(&x);
             }
             for layer in 0..layers {
-                r = step_layer(r, layer, pos, token_id, &all_ids);
+                r = step_layer(r, layer, pos, token_id, &all_ids, None);
             }
             r
         };

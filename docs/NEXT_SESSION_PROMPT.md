@@ -1,8 +1,16 @@
 # NEXT_SESSION_PROMPT — rusty-engine
 
-## Сталий стан (2026-12-12) — почати звідси
+## Сталий стан (2026-12-13) — почати звідси
 
-- **HEAD `5de4432`** (`P3-6w` QSA helper + docs), clean/pushed. Останні слайси:
+- **ES-1 batched dense prefill** (`qwen4-greedy`, opt-in `RUSTY_BATCH_PREFILL`): HC mix і
+  stateless-проєкції уваги/indexer виконуються одним matmul по рядках промпту
+  (`qwen4exp::matmul_auto`/`hc_mix_rows`); GDN/conv/KV/QSA/MoE лишаються token-ordered,
+  PLE-шар іде старим шляхом (він змінює residual до HC mix). A/B на реальному 35B split
+  GGUF, 64-токенний промпт: фінальний top5 ідентичний `[561 733 1061 271 357]`
+  (score 16.8055); wall **320 → 218 s**, I/O **133.9 → 73.8 GB**. QSA >8k тепер доступний
+  для виміру. Наступні ES: ES-3 (Strata read-only review), ES-2 (MCP docs slice).
+- **HEAD `171f0e1`** (`test(qwen4exp): >8k-cell QSA mask coverage`), clean/pushed на старті
+  сесії 2026-12-13. Останні слайси:
   `3fbfa5a` P3-6w (QSA cell-mask helper + 6 тестів) · `b6f4aad` P3-8a pack-manifest
   тест · `63ee500`/`762946d` P3-8b pack-backed routed experts у `qwen4-greedy` ·
   `df720c6` P3-8a Qwen4 expert-pack reader · `e5da4e1` P4-M2 LoRA sidecar.
