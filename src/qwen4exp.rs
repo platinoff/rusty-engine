@@ -570,6 +570,20 @@ mod qsa_tests {
         let mask = qsa_cell_mask(&[1.0], 0, 8, 4);
         assert_eq!(kept(&mask), vec![0], "block 0 behaves as 1");
     }
+
+    #[test]
+    fn eight_k_context_keeps_budget_blocks_and_tail() {
+        // 8192 completed blocks = 32768 cells (> 8k tokens) + 3 trailing cells.
+        let n_blocks = 8192usize;
+        let scores: Vec<f32> = (0..n_blocks).map(|i| (i % 97) as f32).collect();
+        let n_cells = n_blocks * 4 + 3;
+        let mask = qsa_cell_mask(&scores, 4, 2048, n_cells);
+        let kept = kept(&mask);
+        // budget 2048 cells / 4 = 512 blocks + the 3 trailing cells.
+        assert_eq!(kept.len(), 512 * 4 + 3);
+        assert!(mask[n_cells - 1], "trailing cells stay visible");
+        assert_eq!(mask.len(), n_cells);
+    }
 }
 
 // ---------------------------------------------------------------------------
