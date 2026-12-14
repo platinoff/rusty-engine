@@ -63,6 +63,13 @@
   збережена, pass). 7 unit-тестів. План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`.
   Усі чотири треки зіграно; лишається повний регрес-гейт `battery_v1` на MiniCPM-1B
   (потрібен serve-прогін) — окремим бендом.
+- **battery_v1 раннер (2026-12-14)**: `rusty battery --battery <json> --serve URL
+  [--max-tokens N] [--out FILE] [--only ids]` (`src/battery.rs`) прокидає заморожені проби з
+  GSV `docs/gsv/wsp-battery/battery_v1.json` у живий `rusty serve`, пише JSONL і гейтить
+  лише `math`/`uk_fact`; `code`/`instruction`/`loop`/pending goldens — лише запис.
+  Живий прогін **ЗАБЛОКОВАНО RAM**: вільно **736 MB** з 7560 MB (модель MiniCPM-1B є на
+  диску, але serve ризикує вбити хаб) — потрібен owner/вільна RAM. Смоук без сервера:
+  рядок `<error>`, exit 1.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin

@@ -38,6 +38,7 @@ fn main() {
             println!("  pack-mint -m <model> -t <tensor> -b <idx>|--all [--zero]  WSP pack lines (stdout) (ECO-9.2 9.3b)");
             println!("  patch-stage <src.gguf> <pack.wsp> <dst.gguf>  stage a patched copy + hash manifest (P4-M3)");
             println!("  wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
+            println!("  battery --battery <json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids]  replay the frozen WSP probe set against a running serve");
             println!(
                 "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
             );
@@ -248,6 +249,7 @@ fn main() {
             }
         },
         Some("wsp-battery") => wsp_battery(args),
+        Some("battery") => battery(args),
         Some("qwen4-greedy") => match (args.next(), args.next(), args.next(), args.next()) {
             (Some(path), Some(prompt), max_new, maxl) => {
                 let n: usize = max_new.and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -746,6 +748,86 @@ fn config(path: &str) {
             eprintln!("rusty config {path}: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// `rusty battery --battery <battery_v1.json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids]`
+/// Replays the frozen WSP probe set against a running `rusty serve` (see `battery`).
+fn battery(mut args: std::iter::Skip<std::env::Args>) {
+    use rusty_engine::battery as bt;
+    let mut path: Option<String> = None;
+    let mut serve = "http://127.0.0.1:8092".to_string();
+    let mut max_tokens: usize = 32;
+    let mut out: Option<String> = None;
+    let mut only: Option<Vec<String>> = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--battery" => path = args.next(),
+            "--serve" => serve = args.next().unwrap_or(serve),
+            "--max-tokens" => max_tokens = args.next().and_then(|s| s.parse().ok()).unwrap_or(32),
+            "--out" => out = args.next(),
+            "--only" => {
+                only = Some(
+                    args.next()
+                        .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
+                        .unwrap_or_default(),
+                )
+            }
+            other => {
+                eprintln!("battery: unexpected argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!(
+            "usage: rusty battery --battery <battery_v1.json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids]"
+        );
+        std::process::exit(2);
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("battery: read {path}: {e}");
+            std::process::exit(2);
+        }
+    };
+    let mut probes = match bt::parse_battery(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("battery: {e}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(ids) = &only {
+        probes.retain(|p| ids.contains(&p.id));
+    }
+    println!("battery={path} probes={} serve={serve}", probes.len());
+    let rows = bt::run_probes(&serve, &probes, max_tokens);
+    let mut lines = String::new();
+    let mut fails = 0usize;
+    for r in &rows {
+        let short: String = r.answer.chars().take(80).collect();
+        println!(
+            "{:<12} {:<5} {:>6.2}s  {:?}",
+            r.id,
+            r.verdict.as_str(),
+            r.secs,
+            short
+        );
+        if r.verdict == bt::Verdict::Fail {
+            fails += 1;
+        }
+        lines.push_str(&r.to_jsonl());
+        lines.push('\n');
+    }
+    if let Some(o) = &out {
+        std::fs::write(o, lines).unwrap();
+        eprintln!("wrote {} rows to {o}", rows.len());
+    }
+    println!("summary: {} rows, {fails} fail", rows.len());
+    if fails > 0 {
+        std::process::exit(1);
     }
 }
 

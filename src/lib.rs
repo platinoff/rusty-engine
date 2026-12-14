@@ -45,6 +45,7 @@
 //!   (`RUSTY_PROFILE=1`)
 
 pub mod backend;
+pub mod battery;
 pub mod cache;
 pub mod chatml;
 pub mod core;
