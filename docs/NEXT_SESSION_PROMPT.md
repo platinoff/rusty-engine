@@ -67,16 +67,17 @@
   [--max-tokens N] [--out FILE] [--only ids]` (`src/battery.rs`) прокидає заморожені проби з
   GSV `docs/gsv/wsp-battery/battery_v1.json` у живий `rusty serve`, пише JSONL і гейтить
   лише `math`/`uk_fact`; `code`/`instruction`/`loop`/pending goldens — лише запис.
-  Живий прогін **ЗАБЛОКОВАНО RAM**: вільно **736 MB** з 7560 MB (модель MiniCPM-1B є на
-  диску, але serve ризикує вбити хаб) — потрібен owner/вільна RAM. Смоук без сервера:
-  рядок `<error>`, exit 1.
+  Serve тепер віддає чесний `finish_reason` (`length`, коли вперся в ліміт токенів,
+  інакше `stop`), а JSONL-рядок батареї зберігає його в полі `finish` — це робить
+  вимірним гейт «token-limit share on loop-1 must not increase».
   **Живий baseline-прогін 2026-12-14 (після закриття Spotify, 1504 MB вільно):** serve
   `:8092` на MiniCPM-V-4.7-1B Q4_K_M, 7 активних проб, `--max-tokens 32` →
   **math-2 pass** (579), **math-1 / uk-fact-1 / uk-fact-2 fail** (math-1 обрізано на 32
   токенах посеред ` thinking`; uk-fact-1 «Киен.» замість Київ; uk-fact-2 «Іван Іванович
   Охотин.» замість Пушкін), codegen/ifeval/loop = info. 73–199 s на пробу (CPU). Повний
-  JSONL: GSV `docs/gsv/wsp-battery/battery_run_2026-12-14.jsonl`. Це baseline, не
-  регрес; 32 токени замало для reasoning-відповідей — наступний прогін з більшим лімітом.
+  JSONL: GSV `docs/gsv/wsp-battery/battery_run_2026-12-14.jsonl` (той прогін ще без поля
+  `finish` — додано після нього). Це baseline, не регрес; 32 токени замало для
+  reasoning-відповідей — наступний прогін з більшим лімітом.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin

@@ -126,6 +126,22 @@ pub fn extract_answer(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Pull `choices[0].finish_reason` out of a serve response body (`stop`,
+/// `length`, or empty when the engine did not report one).
+pub fn extract_finish(body: &str) -> String {
+    parse_json(body)
+        .ok()
+        .and_then(|v| {
+            v.get("choices")?
+                .as_array()?
+                .first()?
+                .get("finish_reason")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 /// One recorded run row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRow {
@@ -133,6 +149,8 @@ pub struct RunRow {
     pub category: String,
     pub verdict: Verdict,
     pub answer: String,
+    /// `stop` | `length` | empty - `length` marks a token-limit hit.
+    pub finish: String,
     pub secs: f64,
 }
 
@@ -144,6 +162,7 @@ impl RunRow {
             ("category".into(), Json::Str(self.category.clone())),
             ("verdict".into(), Json::Str(self.verdict.as_str().into())),
             ("answer".into(), Json::Str(self.answer.clone())),
+            ("finish".into(), Json::Str(self.finish.clone())),
             ("secs".into(), Json::Num(self.secs)),
         ])
         .to_json()
@@ -157,10 +176,13 @@ pub fn run_probes(base_url: &str, probes: &[Probe], max_tokens: usize) -> Vec<Ru
     for p in probes {
         let t0 = std::time::Instant::now();
         let body = chat_request(p, max_tokens);
-        let answer = match http_call("POST", &url, None, Some(&body), 600) {
-            Ok((200, resp)) => extract_answer(&resp).unwrap_or_else(|| "<no content>".to_string()),
-            Ok((status, _)) => format!("<http {status}>"),
-            Err(e) => format!("<error {e}>"),
+        let (answer, finish) = match http_call("POST", &url, None, Some(&body), 600) {
+            Ok((200, resp)) => (
+                extract_answer(&resp).unwrap_or_else(|| "<no content>".to_string()),
+                extract_finish(&resp),
+            ),
+            Ok((status, _)) => (format!("<http {status}>"), String::new()),
+            Err(e) => (format!("<error {e}>"), String::new()),
         };
         let verdict = score(p, &answer);
         rows.push(RunRow {
@@ -168,6 +190,7 @@ pub fn run_probes(base_url: &str, probes: &[Probe], max_tokens: usize) -> Vec<Ru
             category: p.category.clone(),
             verdict,
             answer,
+            finish,
             secs: t0.elapsed().as_secs_f64(),
         });
     }
@@ -241,10 +264,12 @@ mod tests {
 
     #[test]
     fn extracts_the_first_choice_content() {
-        let body = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Київ"}}]}"#;
+        let body = r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Київ"},"finish_reason":"length"}]}"#;
         assert_eq!(extract_answer(body).as_deref(), Some("Київ"));
+        assert_eq!(extract_finish(body), "length");
         assert!(extract_answer("{}").is_none());
         assert!(extract_answer("not json").is_none());
+        assert_eq!(extract_finish("{}"), "");
     }
 
     #[test]
@@ -254,6 +279,7 @@ mod tests {
             category: "math".into(),
             verdict: Verdict::Pass,
             answer: "391\n(17*23)".into(),
+            finish: "length".into(),
             secs: 1.25,
         };
         let line = row.to_jsonl();
@@ -261,6 +287,7 @@ mod tests {
         let v = parse_json(&line).unwrap();
         assert_eq!(v.get("id").unwrap().as_str(), Some("math-1"));
         assert_eq!(v.get("verdict").unwrap().as_str(), Some("pass"));
+        assert_eq!(v.get("finish").unwrap().as_str(), Some("length"));
         assert_eq!(v.get("answer").unwrap().as_str(), Some("391\n(17*23)"));
     }
 }

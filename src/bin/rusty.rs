@@ -809,9 +809,10 @@ fn battery(mut args: std::iter::Skip<std::env::Args>) {
     for r in &rows {
         let short: String = r.answer.chars().take(80).collect();
         println!(
-            "{:<12} {:<5} {:>6.2}s  {:?}",
+            "{:<12} {:<5} {:<7} {:>6.2}s  {:?}",
             r.id,
             r.verdict.as_str(),
+            r.finish,
             r.secs,
             short
         );

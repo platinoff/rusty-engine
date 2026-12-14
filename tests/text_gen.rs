@@ -275,7 +275,9 @@ fn serve_with_model_completes_over_the_wire() {
         .and_then(|a| a.first())
         .and_then(|c| c.get("finish_reason"))
         .and_then(|v| v.as_str());
-    assert_eq!(finish, Some("stop"));
+    // The synth model never emits EOS, so it always fills the token cap: the
+    // honest finish_reason is `length` (the battery's loop-1 gate reads it).
+    assert_eq!(finish, Some("length"));
     let total = json
         .get("usage")
         .and_then(|u| u.get("total_tokens"))

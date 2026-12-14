@@ -537,7 +537,12 @@ fn chat_response_impl(
             let escaped = escape_json_text(&text);
             let prompt_len = runner.token_len(&extract_message_content(json_body));
             let generated = runner.token_len(&text).max(1);
-            let json = chat_completion_body(&escaped, prompt_len, generated);
+            let finish = if generated >= max_new {
+                "length"
+            } else {
+                "stop"
+            };
+            let json = chat_completion_body_with_finish(&escaped, prompt_len, generated, finish);
             ChatOutcome {
                 response: crate::http::Response::json(200, json),
                 generated_tokens: generated as u64,
@@ -560,8 +565,19 @@ fn chat_response_impl(
 /// `curl` and the tokenizer gates accepted but the hub's `serde_json` rejected,
 /// surfacing as a `null` proxy reply end-to-end (PH-507).
 pub fn chat_completion_body(content: &str, prompt_len: usize, generated: usize) -> String {
+    chat_completion_body_with_finish(content, prompt_len, generated, "stop")
+}
+
+/// Same wire contract with an explicit `finish_reason` (`stop` or `length`):
+/// `length` means the token cap was hit, which the battery's loop-1 gate needs.
+pub fn chat_completion_body_with_finish(
+    content: &str,
+    prompt_len: usize,
+    generated: usize,
+    finish_reason: &str,
+) -> String {
     let mut body = format!(
-        r#"{{"id":"cmpl-0","object":"chat.completion","model":"rusty-engine","choices":[{{"index":0,"message":{{"role":"assistant","content":"{content}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":{prompt_len},"completion_tokens":{generated},"total_tokens":{total}"#,
+        r#"{{"id":"cmpl-0","object":"chat.completion","model":"rusty-engine","choices":[{{"index":0,"message":{{"role":"assistant","content":"{content}"}},"finish_reason":"{finish_reason}"}}],"usage":{{"prompt_tokens":{prompt_len},"completion_tokens":{generated},"total_tokens":{total}"#,
         total = prompt_len + generated
     );
     // Close the `usage` object and the root object.
