@@ -88,6 +88,7 @@ pub mod tokenizer;
 pub mod vit;
 pub mod vit_real;
 pub mod worker;
+pub mod wsp_bench;
 
 /// `nanojev` — Rust-native port of the open NanoJev decision model (see `src/nanojev/mod.rs`).
 pub mod nanojev;

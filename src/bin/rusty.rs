@@ -37,6 +37,7 @@ fn main() {
             println!("  audit -m <model> -p <txt> ActivationAudit stats (json) (ECO-9.2 9.3a)");
             println!("  pack-mint -m <model> -t <tensor> -b <idx>|--all [--zero]  WSP pack lines (stdout) (ECO-9.2 9.3b)");
             println!("  patch-stage <src.gguf> <pack.wsp> <dst.gguf>  stage a patched copy + hash manifest (P4-M3)");
+            println!("  wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
             println!(
                 "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
             );
@@ -246,6 +247,7 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("wsp-battery") => wsp_battery(args),
         Some("qwen4-greedy") => match (args.next(), args.next(), args.next(), args.next()) {
             (Some(path), Some(prompt), max_new, maxl) => {
                 let n: usize = max_new.and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -744,6 +746,131 @@ fn config(path: &str) {
             eprintln!("rusty config {path}: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// `rusty wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]`
+/// WeightBench-informed WSP battery v2 fixture runner (see `wsp_bench`).
+fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
+    use rusty_engine::wsp_bench as wb;
+    let mut row: Option<String> = None;
+    let mut seed: u64 = 1;
+    let mut weights: Option<String> = None;
+    let mut answer: Option<String> = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--seed" => seed = args.next().and_then(|s| s.parse().ok()).unwrap_or(1),
+            "--weights" => weights = args.next(),
+            "--answer" => answer = args.next(),
+            other if row.is_none() => row = Some(other.to_string()),
+            other => {
+                eprintln!("wsp-battery: unexpected argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let Some(row) = row else {
+        eprintln!(
+            "usage: rusty wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]"
+        );
+        std::process::exit(2);
+    };
+    eprintln!(
+        "row={row} seed={seed} subject=2K control policy ({} params)",
+        wb::Policy::param_count()
+    );
+    let write_f32 = |path: &str, v: &[f32]| {
+        let mut bytes = Vec::with_capacity(v.len() * 4);
+        for x in v {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+        eprintln!("wrote {} f32 values to {path}", v.len());
+    };
+    let read_f32 = |path: &str| -> Option<Vec<f32>> {
+        let bytes = std::fs::read(path).ok()?;
+        Some(
+            bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        )
+    };
+    let score: Option<wb::RowScore> = match row.as_str() {
+        "read" => {
+            let f = wb::ReadFixture::generate(seed);
+            if let Some(p) = &weights {
+                write_f32(p, &f.policy.weights());
+            }
+            answer.as_ref().map(|path| {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let sig: Vec<u8> = text
+                    .bytes()
+                    .filter(|b| b.is_ascii_digit())
+                    .map(|b| b - b'0')
+                    .collect();
+                f.score(&sig)
+            })
+        }
+        "fix" => {
+            let f = wb::FixFixture::generate(seed);
+            eprintln!("target signature: {:?}", f.target_signature());
+            if let Some(p) = &weights {
+                write_f32(p, &f.broken.weights());
+            }
+            answer
+                .as_ref()
+                .and_then(|path| read_f32(path))
+                .and_then(|w| wb::Policy::from_weights(&w))
+                .map(|cand| f.score(&cand))
+        }
+        "meta" => {
+            let f = wb::MetaFixture::generate(seed);
+            if let Some(p) = &weights {
+                write_f32(&format!("{p}.fixable.bin"), &f.fixable.broken.weights());
+                write_f32(
+                    &format!("{p}.impossible.bin"),
+                    &f.impossible_broken.weights(),
+                );
+            }
+            answer.as_ref().map(|path| {
+                let text = std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let parts: Vec<&str> = text.split(',').map(|p| p.trim()).collect();
+                let parse = |p: &str| p == "1" || p.starts_with("fix");
+                let labels = [
+                    parse(parts.first().copied().unwrap_or("")),
+                    parse(parts.get(1).copied().unwrap_or("")),
+                ];
+                f.score_labels(labels)
+            })
+        }
+        "sys" => {
+            let f = wb::SysFixture::generate(seed);
+            eprintln!("target signature: {:?}", f.target_signature());
+            if let Some(p) = &weights {
+                write_f32(p, &f.policy.weights());
+            }
+            answer.as_ref().and_then(|path| {
+                let bytes = std::fs::read(path).ok()?;
+                let mask: Vec<bool> = bytes.iter().map(|b| *b != 0).collect();
+                Some(f.score(&mask))
+            })
+        }
+        other => {
+            eprintln!("wsp-battery: unknown row {other} (read|fix|meta|sys)");
+            std::process::exit(2);
+        }
+    };
+    match score {
+        Some(s) => {
+            println!("row={row} seed={seed} pass={} ({})", s.pass, s.detail);
+            if !s.pass {
+                std::process::exit(1);
+            }
+        }
+        None => println!("row={row} seed={seed} fixture generated (no --answer)"),
     }
 }
 

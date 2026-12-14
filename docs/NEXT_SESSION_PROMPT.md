@@ -48,6 +48,15 @@
   Диск уже насичений (~486 MB/s), OS page cache перекриває читання; паралельні reads не
   додадуть (SATA-стеля), cross-layer prediction має лише ~24% теоретичної стелі. Нижче
   5%-порогу → не вмикати; повторювати лише з іншим дизайном/залізом.
+- **WeightBench battery v2 — перший Rust-слайс (2026-12-14)**: `src/wsp_bench.rs` +
+  `rusty wsp-battery <read|fix|meta|sys>` — 2K control-policy фікстури (MLP 24→66→4 =
+  **1918 параметрів** над 24-контекстним бандитом) і скорер: **READ** (підпис поведінки),
+  **FIX** (дефект на 2 ваги, межа 2 правки), **META** (пара fixable/impossible) та **SYS**
+  (prune ≤50 % + інформаційний Q8-drift), з hash-chained forward-pass **ledger**.
+  `--weights OUT.bin` дампить сабджект, `--answer FILE` оцінює (exit 1 на fail).
+  7 unit-тестів. План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`. Лишається:
+  зіграти рядки агентом і повний регрес-гейт `battery_v1` на MiniCPM-1B (потрібен
+  serve-прогін) — окремим бендом.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
