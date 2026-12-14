@@ -81,6 +81,11 @@
   JSONL: GSV `docs/gsv/wsp-battery/battery_run_2026-12-14.jsonl` (той прогін ще без поля
   `finish` — додано після нього). Це baseline, не регрес; 32 токени замало для
   reasoning-відповідей — наступний прогін з більшим лімітом.
+  **Повтор з `--max-tokens 64`:** ті самі 3 fail (`math-2` pass; `uk-fact-1/2` тепер
+  `finish=stop` — це справжні відповіді моделі, не обрізка; `math-1` досі `length` і
+  обірваний посеред reasoning, 234 s), codegen/ifeval/loop усі `length`. Тобто 64
+  токени не рятують math-1 — модель надто балакуча; baseline стабільний. JSONL:
+  GSV `docs/gsv/wsp-battery/battery_run_mt64_2026-12-14.jsonl`.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
