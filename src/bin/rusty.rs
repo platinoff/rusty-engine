@@ -38,7 +38,7 @@ fn main() {
             println!("  pack-mint -m <model> -t <tensor> -b <idx>|--all [--zero]  WSP pack lines (stdout) (ECO-9.2 9.3b)");
             println!("  patch-stage <src.gguf> <pack.wsp> <dst.gguf>  stage a patched copy + hash manifest (P4-M3)");
             println!("  wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
-            println!("  battery --battery <json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids]  replay the frozen WSP probe set against a running serve");
+            println!("  battery --battery <json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids] [--compare baseline.jsonl]  replay the frozen WSP probe set against a running serve");
             println!(
                 "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
             );
@@ -759,6 +759,7 @@ fn battery(mut args: std::iter::Skip<std::env::Args>) {
     let mut serve = "http://127.0.0.1:8092".to_string();
     let mut max_tokens: usize = 32;
     let mut out: Option<String> = None;
+    let mut compare: Option<String> = None;
     let mut only: Option<Vec<String>> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -766,6 +767,7 @@ fn battery(mut args: std::iter::Skip<std::env::Args>) {
             "--serve" => serve = args.next().unwrap_or(serve),
             "--max-tokens" => max_tokens = args.next().and_then(|s| s.parse().ok()).unwrap_or(32),
             "--out" => out = args.next(),
+            "--compare" => compare = args.next(),
             "--only" => {
                 only = Some(
                     args.next()
@@ -825,6 +827,27 @@ fn battery(mut args: std::iter::Skip<std::env::Args>) {
     if let Some(o) = &out {
         std::fs::write(o, lines).unwrap();
         eprintln!("wrote {} rows to {o}", rows.len());
+    }
+    if let Some(path) = &compare {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let baseline: Vec<bt::RunRow> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| bt::parse_row(l).ok())
+            .collect();
+        let regs = bt::regressions(&baseline, &rows);
+        if regs.is_empty() {
+            println!(
+                "compare: no regression against {path} ({} baseline rows)",
+                baseline.len()
+            );
+        } else {
+            for r in &regs {
+                println!("REGRESSION {} [{}] {}", r.id, r.kind, r.detail);
+            }
+            println!("compare: {} regression(s) against {path}", regs.len());
+            std::process::exit(1);
+        }
     }
     println!("summary: {} rows, {fails} fail", rows.len());
     if fails > 0 {

@@ -64,9 +64,12 @@
   Усі чотири треки зіграно; лишається повний регрес-гейт `battery_v1` на MiniCPM-1B
   (потрібен serve-прогін) — окремим бендом.
 - **battery_v1 раннер (2026-12-14)**: `rusty battery --battery <json> --serve URL
-  [--max-tokens N] [--out FILE] [--only ids]` (`src/battery.rs`) прокидає заморожені проби з
-  GSV `docs/gsv/wsp-battery/battery_v1.json` у живий `rusty serve`, пише JSONL і гейтить
-  лише `math`/`uk_fact`; `code`/`instruction`/`loop`/pending goldens — лише запис.
+  [--max-tokens N] [--out FILE] [--only ids] [--compare baseline.jsonl]` (`src/battery.rs`)
+  прокидає заморожені проби з GSV `docs/gsv/wsp-battery/battery_v1.json` у живий
+  `rusty serve`, пише JSONL і гейтить лише `math`/`uk_fact`;
+  `code`/`instruction`/`loop`/pending goldens — лише запис. `--compare` порівнює з
+  попереднім прогоном: pass→fail = gate-регресія, поява `finish=length` = token-limit
+  регресія (гейт 2), exit 1.
   Serve тепер віддає чесний `finish_reason` (`length`, коли вперся в ліміт токенів,
   інакше `stop`), а JSONL-рядок батареї зберігає його в полі `finish` — це робить
   вимірним гейт «token-limit share on loop-1 must not increase».

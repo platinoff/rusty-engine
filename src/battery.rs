@@ -169,6 +169,75 @@ impl RunRow {
     }
 }
 
+/// Parse one JSONL run record (as written by [`RunRow::to_jsonl`]).
+pub fn parse_row(line: &str) -> Result<RunRow, String> {
+    let v = parse_json(line)?;
+    let field = |k: &str| {
+        v.get(k)
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let verdict = match field("verdict").as_str() {
+        "pass" => Verdict::Pass,
+        "fail" => Verdict::Fail,
+        "info" => Verdict::Info,
+        other => return Err(format!("battery row: unknown verdict {other:?}")),
+    };
+    let secs = match v.get("secs") {
+        Some(Json::Num(n)) => *n,
+        _ => 0.0,
+    };
+    Ok(RunRow {
+        id: field("id"),
+        category: field("category"),
+        verdict,
+        answer: field("answer"),
+        finish: field("finish"),
+        secs,
+    })
+}
+
+/// One regression found by comparing a run with its baseline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Regression {
+    pub id: String,
+    /// `gate` (pass -> fail) or `token-limit` (now hits the cap).
+    pub kind: &'static str,
+    pub detail: String,
+}
+
+/// Compare a run against a baseline, row by row (ids present in both):
+/// - a gated probe that passed in the baseline and now fails;
+/// - a probe that hits the token limit now but did not in the baseline
+///   (`battery_v1` gate 2: the token-limit share must not increase).
+pub fn regressions(baseline: &[RunRow], current: &[RunRow]) -> Vec<Regression> {
+    let mut out = Vec::new();
+    for b in baseline {
+        let Some(c) = current.iter().find(|c| c.id == b.id) else {
+            continue;
+        };
+        if b.verdict == Verdict::Pass && c.verdict == Verdict::Fail {
+            out.push(Regression {
+                id: b.id.clone(),
+                kind: "gate",
+                detail: format!(
+                    "pass -> fail ({})",
+                    c.answer.chars().take(60).collect::<String>()
+                ),
+            });
+        }
+        if b.finish != "length" && c.finish == "length" {
+            out.push(Regression {
+                id: b.id.clone(),
+                kind: "token-limit",
+                detail: "now hits the token limit".to_string(),
+            });
+        }
+    }
+    out
+}
+
 /// Replay every probe against `base_url` (a running `rusty serve`).
 pub fn run_probes(base_url: &str, probes: &[Probe], max_tokens: usize) -> Vec<RunRow> {
     let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
@@ -270,6 +339,54 @@ mod tests {
         assert!(extract_answer("{}").is_none());
         assert!(extract_answer("not json").is_none());
         assert_eq!(extract_finish("{}"), "");
+    }
+
+    #[test]
+    fn rows_round_trip_and_regressions_are_detected() {
+        let base = vec![
+            RunRow {
+                id: "uk-fact-1".into(),
+                category: "uk_fact".into(),
+                verdict: Verdict::Pass,
+                answer: "Київ".into(),
+                finish: "stop".into(),
+                secs: 1.0,
+            },
+            RunRow {
+                id: "loop-1".into(),
+                category: "loop_probe".into(),
+                verdict: Verdict::Info,
+                answer: "...".into(),
+                finish: "stop".into(),
+                secs: 2.0,
+            },
+            RunRow {
+                id: "math-1".into(),
+                category: "math".into(),
+                verdict: Verdict::Fail,
+                answer: "390".into(),
+                finish: "stop".into(),
+                secs: 3.0,
+            },
+        ];
+        let mut now = base.clone();
+        // uk-fact-1 regressed pass -> fail, loop-1 now hits the cap.
+        now[0].verdict = Verdict::Fail;
+        now[0].answer = "Киен".into();
+        now[1].finish = "length".into();
+        let regs = regressions(&base, &now);
+        assert_eq!(regs.len(), 2, "{regs:?}");
+        assert_eq!(regs[0].id, "uk-fact-1");
+        assert_eq!(regs[0].kind, "gate");
+        assert_eq!(regs[1].id, "loop-1");
+        assert_eq!(regs[1].kind, "token-limit");
+        // Staying failed or staying capped is not a new regression.
+        assert!(regressions(&now, &now).is_empty());
+        // Rows round-trip through JSONL.
+        for row in &base {
+            assert_eq!(parse_row(&row.to_jsonl()).unwrap(), *row);
+        }
+        assert!(parse_row(r#"{"id":"x","verdict":"weird"}"#).is_err());
     }
 
     #[test]
