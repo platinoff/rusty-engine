@@ -757,11 +757,21 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
     let mut seed: u64 = 1;
     let mut weights: Option<String> = None;
     let mut answer: Option<String> = None;
+    let mut probe: Option<Vec<usize>> = None;
+    let mut budget: usize = 24;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seed" => seed = args.next().and_then(|s| s.parse().ok()).unwrap_or(1),
             "--weights" => weights = args.next(),
             "--answer" => answer = args.next(),
+            "--probe" => {
+                probe = Some(
+                    args.next()
+                        .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+                        .unwrap_or_default(),
+                )
+            }
+            "--budget" => budget = args.next().and_then(|s| s.parse().ok()).unwrap_or(24),
             other if row.is_none() => row = Some(other.to_string()),
             other => {
                 eprintln!("wsp-battery: unexpected argument {other}");
@@ -796,9 +806,11 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
                 .collect(),
         )
     };
+    let mut subject: Option<wb::Policy> = None;
     let score: Option<wb::RowScore> = match row.as_str() {
         "read" => {
             let f = wb::ReadFixture::generate(seed);
+            subject = Some(f.policy.clone());
             if let Some(p) = &weights {
                 write_f32(p, &f.policy.weights());
             }
@@ -814,6 +826,7 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
         }
         "fix" => {
             let f = wb::FixFixture::generate(seed);
+            subject = Some(f.broken.clone());
             eprintln!("target signature: {:?}", f.target_signature());
             if let Some(p) = &weights {
                 write_f32(p, &f.broken.weights());
@@ -848,6 +861,7 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
         }
         "sys" => {
             let f = wb::SysFixture::generate(seed);
+            subject = Some(f.policy.clone());
             eprintln!("target signature: {:?}", f.target_signature());
             if let Some(p) = &weights {
                 write_f32(p, &f.policy.weights());
@@ -863,6 +877,31 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
             std::process::exit(2);
         }
     };
+    if let Some(ctxs) = probe {
+        match &subject {
+            Some(p) => {
+                let mut oracle = wb::Oracle::new(p, budget);
+                let mut out: Vec<String> = Vec::new();
+                for c in ctxs {
+                    match oracle.act(c) {
+                        Some(a) => out.push(format!("{c}:{a}")),
+                        None => {
+                            out.push(format!("{c}:budget-exhausted"));
+                            break;
+                        }
+                    }
+                }
+                println!(
+                    "probe {} used={} remaining={} ledger_head={:016x}",
+                    out.join(" "),
+                    oracle.ledger.used(),
+                    oracle.ledger.remaining(),
+                    oracle.ledger.head()
+                );
+            }
+            None => eprintln!("wsp-battery: row {row} has no single probe subject"),
+        }
+    }
     match score {
         Some(s) => {
             println!("row={row} seed={seed} pass={} ({})", s.pass, s.detail);
