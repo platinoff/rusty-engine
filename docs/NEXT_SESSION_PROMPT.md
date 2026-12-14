@@ -108,7 +108,9 @@
   40 шарів) у `tests/qwen4_parity.rs` (`#[ignore]`, `--release`; layer-input: шар 0
   біт-ідентичний, worst rel 3.9% < 5% q8_1-бюджет). Робочий оракул на цьому боксі -
   `S:/rust/GSV/target/live/oracle.exe`; `oracle_qwen4.exe` з llama-rs падає segfault
-  (перевірено 2026-12-12).
+  (перевірено 2026-12-12). **Re-run 2026-12-14 (QWEN4-OWNER-14):**
+  `layer_inputs_match_llama_cpp_oracle` ok за 142 s, worst rel **3.88%**, шар 0
+  біт-ідентичний; жодних quality-claim.
 - **Відкрито:** vision/mmproj заблокований відсутністю ваг; PH-406/PH-1206 owner-gated;
   точна парність з llama.cpp (q8_1) опційна.
 - Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати;
