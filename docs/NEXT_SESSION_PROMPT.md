@@ -86,6 +86,12 @@
   обірваний посеред reasoning, 234 s), codegen/ifeval/loop усі `length`. Тобто 64
   токени не рятують math-1 — модель надто балакуча; baseline стабільний. JSONL:
   GSV `docs/gsv/wsp-battery/battery_run_mt64_2026-12-14.jsonl`.
+  **Patch-канарейка 2026-12-14 (регрес-цикл end-to-end):** identity-пак
+  (`pack_identity.wsp`) на `blk.0.ffn_down` → math-2 ідентичний baseline,
+  `compare: no regression`; zero-пак (`pack_l15_attnout_zero.wsp`) на
+  `blk.15.attn_output` → math-2 **pass→fail** + `length` → `compare: 2 regression(s)`
+  ([gate], [token-limit]), exit 1. Evidence: GSV
+  `docs/gsv/wsp-battery/battery_patch_canary_2026-12-14.md`.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
