@@ -70,6 +70,13 @@
   Живий прогін **ЗАБЛОКОВАНО RAM**: вільно **736 MB** з 7560 MB (модель MiniCPM-1B є на
   диску, але serve ризикує вбити хаб) — потрібен owner/вільна RAM. Смоук без сервера:
   рядок `<error>`, exit 1.
+  **Живий baseline-прогін 2026-12-14 (після закриття Spotify, 1504 MB вільно):** serve
+  `:8092` на MiniCPM-V-4.7-1B Q4_K_M, 7 активних проб, `--max-tokens 32` →
+  **math-2 pass** (579), **math-1 / uk-fact-1 / uk-fact-2 fail** (math-1 обрізано на 32
+  токенах посеред ` thinking`; uk-fact-1 «Киен.» замість Київ; uk-fact-2 «Іван Іванович
+  Охотин.» замість Пушкін), codegen/ifeval/loop = info. 73–199 s на пробу (CPU). Повний
+  JSONL: GSV `docs/gsv/wsp-battery/battery_run_2026-12-14.jsonl`. Це baseline, не
+  регрес; 32 токени замало для reasoning-відповідей — наступний прогін з більшим лімітом.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
