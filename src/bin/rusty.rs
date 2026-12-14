@@ -935,6 +935,115 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     let route_hist: RefCell<Vec<Vec<u64>>> = RefCell::new(vec![vec![0u64; 256]; layers]);
     let pinned: RefCell<std::collections::HashSet<(usize, usize)>> =
         RefCell::new(std::collections::HashSet::new());
+    // ES-3-b: overlap routed-expert reads with compute. One reader thread streams
+    // the layer's experts in the order the top-k loop consumes them, so expert
+    // j+1 is read while expert j's matvecs run. Off by default (RUSTY_PREFETCH=1);
+    // GGUF-range path with the expert cache off (the pack source and the cache
+    // bookkeeping stay owned by the main thread). No numerics change: the same
+    // bytes go through the same kernels.
+    use std::sync::{Arc, Condvar, Mutex};
+    type PfKey = (usize, usize);
+    type PfTriple = (Vec<u8>, Vec<u8>, Vec<u8>);
+    struct PfShared {
+        queue: Mutex<std::collections::VecDeque<PfKey>>,
+        ready: Mutex<HashMap<PfKey, PfTriple>>,
+        cv: Condvar,
+        done: std::sync::atomic::AtomicBool,
+    }
+    let prefetch_on = std::env::var_os("RUSTY_PREFETCH").is_some()
+        && std::env::var_os("RUSTY_EXPERT_PACK_DIR").is_none()
+        && expert_cache_k == 0;
+    let pf = Arc::new(PfShared {
+        queue: Mutex::new(std::collections::VecDeque::new()),
+        ready: Mutex::new(HashMap::new()),
+        cv: Condvar::new(),
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+    let pf_reader = if prefetch_on {
+        let pf = Arc::clone(&pf);
+        let model_path = std::path::PathBuf::from(path);
+        let header = f.clone();
+        Some(std::thread::spawn(move || -> (u64, std::time::Duration) {
+            let mut readers: HashMap<String, (std::fs::File, usize)> = HashMap::new();
+            let mut bytes = 0u64;
+            let mut dur = std::time::Duration::ZERO;
+            loop {
+                let req = {
+                    let mut q = pf.queue.lock().unwrap();
+                    loop {
+                        if let Some(r) = q.pop_front() {
+                            break Some(r);
+                        }
+                        if pf.done.load(std::sync::atomic::Ordering::SeqCst) {
+                            break None;
+                        }
+                        q = pf.cv.wait(q).unwrap();
+                    }
+                };
+                let Some((layer, e)) = req else { break };
+                let names = [
+                    tn_ffn_gate_exps(layer),
+                    tn_ffn_up_exps(layer),
+                    tn_ffn_down_exps(layer),
+                ];
+                let mut triple: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                for (slot, name) in names.into_iter().enumerate() {
+                    let t0 = std::time::Instant::now();
+                    if !readers.contains_key(name.as_str()) {
+                        let (file, start) = rusty_engine::gguf::open_split_tensor(
+                            &model_path,
+                            &header,
+                            name.as_str(),
+                        )
+                        .unwrap();
+                        readers.insert(name.clone(), (file, start));
+                    }
+                    let (file, start) = readers.get_mut(name.as_str()).unwrap();
+                    file.seek(SeekFrom::Start((*start + e * expert_bytes) as u64))
+                        .unwrap();
+                    let mut buf = vec![0u8; expert_bytes];
+                    file.read_exact(&mut buf).unwrap();
+                    bytes += expert_bytes as u64;
+                    dur += t0.elapsed();
+                    triple[slot] = buf;
+                }
+                let [g, u, d] = triple;
+                pf.ready.lock().unwrap().insert((layer, e), (g, u, d));
+                pf.cv.notify_all();
+            }
+            (bytes, dur)
+        }))
+    } else {
+        None
+    };
+    // Experts requested from the reader but not yet consumed by the top-k loop.
+    let pf_pending: RefCell<std::collections::HashSet<PfKey>> =
+        RefCell::new(std::collections::HashSet::new());
+    let pf_enqueue = |layer: usize, experts: &[usize]| {
+        if !prefetch_on {
+            return;
+        }
+        let mut q = pf.queue.lock().unwrap();
+        let mut pending = pf_pending.borrow_mut();
+        for &e in experts {
+            if pending.insert((layer, e)) {
+                q.push_back((layer, e));
+            }
+        }
+        pf.cv.notify_all();
+    };
+    let pf_take = |key: PfKey| -> Option<PfTriple> {
+        if !pf_pending.borrow_mut().remove(&key) {
+            return None;
+        }
+        let mut ready = pf.ready.lock().unwrap();
+        loop {
+            if let Some(v) = ready.remove(&key) {
+                return Some(v);
+            }
+            ready = pf.cv.wait(ready).unwrap();
+        }
+    };
     // RefCell so the ES-7 seed pass can borrow it between step_layer calls.
     let expert_triple = RefCell::new(
         |layer: usize, e: usize, names: [&str; 3]| -> (Vec<u8>, Vec<u8>, Vec<u8>) {
@@ -947,6 +1056,7 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 return (g.clone(), u.clone(), d.clone());
             }
             expert_cache_misses += 1;
+            let prefetched = pf_take((layer, e));
             let off = e * expert_bytes;
             let packed = match pack_source.borrow_mut().as_mut() {
                 Some(src) => {
@@ -968,9 +1078,10 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 }
                 None => None,
             };
-            let (g, u, d) = match packed {
-                Some(triple) => triple,
-                None => (
+            let (g, u, d) = match (prefetched, packed) {
+                (Some(triple), _) => triple,
+                (None, Some(triple)) => triple,
+                (None, None) => (
                     read_range(names[0], off, expert_bytes),
                     read_range(names[1], off, expert_bytes),
                     read_range(names[2], off, expert_bytes),
@@ -1596,6 +1707,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
             *w /= sum;
         }
         cb_dump(pos, layer, "ffn_moe_weights_norm", &wts);
+        if prefetch_on {
+            pf_enqueue(layer, topk);
+        }
         if seed_experts && pos < ids.len() {
             let mut hist = route_hist.borrow_mut();
             for &e in topk.iter() {
@@ -1867,6 +1981,14 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 break;
             }
         }
+    }
+    if let Some(h) = pf_reader {
+        pf.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        pf.cv.notify_all();
+        let (pf_bytes, pf_time) = h.join().unwrap();
+        let mut st = io_stats.borrow_mut();
+        st.0 += pf_bytes;
+        st.1 += pf_time;
     }
     if std::env::var_os("RUSTY_IO_STATS").is_some() {
         let st = io_stats.borrow();
