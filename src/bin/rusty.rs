@@ -758,12 +758,14 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
     let mut weights: Option<String> = None;
     let mut answer: Option<String> = None;
     let mut probe: Option<Vec<usize>> = None;
+    let mut target: Option<String> = None;
     let mut budget: usize = 24;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seed" => seed = args.next().and_then(|s| s.parse().ok()).unwrap_or(1),
             "--weights" => weights = args.next(),
             "--answer" => answer = args.next(),
+            "--target" => target = args.next(),
             "--probe" => {
                 probe = Some(
                     args.next()
@@ -828,6 +830,15 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
             let f = wb::FixFixture::generate(seed);
             subject = Some(f.broken.clone());
             eprintln!("target signature: {:?}", f.target_signature());
+            if let Some(p) = &target {
+                let digits: String = f
+                    .target_signature()
+                    .iter()
+                    .map(|d| (b'0' + d) as char)
+                    .collect();
+                std::fs::write(p, digits + "\n").unwrap();
+                eprintln!("wrote target signature to {p}");
+            }
             if let Some(p) = &weights {
                 write_f32(p, &f.broken.weights());
             }
@@ -863,6 +874,15 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
             let f = wb::SysFixture::generate(seed);
             subject = Some(f.policy.clone());
             eprintln!("target signature: {:?}", f.target_signature());
+            if let Some(p) = &target {
+                let digits: String = f
+                    .target_signature()
+                    .iter()
+                    .map(|d| (b'0' + d) as char)
+                    .collect();
+                std::fs::write(p, digits + "\n").unwrap();
+                eprintln!("wrote target signature to {p}");
+            }
             if let Some(p) = &weights {
                 write_f32(p, &f.policy.weights());
             }

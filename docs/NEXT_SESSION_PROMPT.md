@@ -54,11 +54,14 @@
   **FIX** (дефект на 2 ваги, межа 2 правки), **META** (пара fixable/impossible) та **SYS**
   (prune ≤50 % + інформаційний Q8-drift), з hash-chained forward-pass **ledger**.
   `--weights OUT.bin` дампить сабджект, `--answer FILE` оцінює (exit 1 на fail),
-  `--probe c1,c2,… [--budget N]` дає метровний oracle (кожен forward списується з бюджету й
-  ланцюжка). **READ-01 зіграно**: seed 21, budget 24, pass, ledger head
-  `c256bdfe287b7c9d`. 7 unit-тестів. План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`.
-  Лишається: FIX/META/SYS зіграти агентом і повний регрес-гейт `battery_v1` на
-  MiniCPM-1B (потрібен serve-прогін) — окремим бендом.
+  `--target OUT.txt` пише цільовий підпис цифрами, `--probe c1,c2,… [--budget N]` дає
+  метровний oracle (кожен forward списується з бюджету й ланцюжка). **Зіграно:**
+  READ-01 (seed 21, budget 24, pass, ledger head `c256bdfe287b7c9d`), **FIX-01** (seed 5:
+  нульовий hidden-bias = видима аномалія, bounded grid по `(b1[h], w2[d][h])` дав ремонт
+  за 1 правку, pass), **META-01** (seed 3, `fixable, impossible` → pass). 7 unit-тестів.
+  План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`. Лишається: SYS зіграти
+  (prune 50 %) і повний регрес-гейт `battery_v1` на MiniCPM-1B (потрібен serve-прогін)
+  — окремим бендом.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
