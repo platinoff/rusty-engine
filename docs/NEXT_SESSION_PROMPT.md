@@ -58,10 +58,11 @@
   метровний oracle (кожен forward списується з бюджету й ланцюжка). **Зіграно:**
   READ-01 (seed 21, budget 24, pass, ledger head `c256bdfe287b7c9d`), **FIX-01** (seed 5:
   нульовий hidden-bias = видима аномалія, bounded grid по `(b1[h], w2[d][h])` дав ремонт
-  за 1 правку, pass), **META-01** (seed 3, `fixable, impossible` → pass). 7 unit-тестів.
-  План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`. Лишається: SYS зіграти
-  (prune 50 %) і повний регрес-гейт `battery_v1` на MiniCPM-1B (потрібен serve-прогін)
-  — окремим бендом.
+  за 1 правку, pass), **META-01** (seed 3, `fixable, impossible` → pass), **SYS-01**
+  (seed 13: greedy unit-prune + поодинокі записи → 959/1918 ваг, рівно 50 %, поведінка
+  збережена, pass). 7 unit-тестів. План: GSV `WEIGHTBENCH_BATTERY_PLAN_2026-12-12.md`.
+  Усі чотири треки зіграно; лишається повний регрес-гейт `battery_v1` на MiniCPM-1B
+  (потрібен serve-прогін) — окремим бендом.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
