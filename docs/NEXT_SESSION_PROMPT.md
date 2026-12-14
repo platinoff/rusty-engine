@@ -2,6 +2,16 @@
 
 ## Сталий стан (2026-12-13) — почати звідси
 
+- **ES-3-d QSA >8k measurement DONE (2026-12-13, Qwen4-35B-A3B split GGUF, 8720-token
+  prompt, 40 layers, `RUSTY_BATCH_PREFILL=1`):** run1 full prefill wall **17985 s**,
+  rc 0; QSA kept **41.48%** (157 724 400 / 380 235 600 cells); I/O **9.77 TB** read in
+  **4482 s**; expert cache hits=0 misses=2 790 400; peak working set **≈1169 MiB**
+  (max of `rss_samples.txt`; the per-process `ps -o rss=` sample in `meta.txt` returned 0
+  on Windows). State-cache A/B (same prompt, `RUSTY_QWEN4_STATE_DIR`): **6 s**, I/O
+  571 MB, QSA 0 cells (prefill skipped) and the same greedy next token
+  (`pos=8719 next=760 "The"`). Numerics-only; no quality claim. The `@<file>` prompt path
+  and `RUSTY_QSA_STATS` accounting it needed are now in `src/bin/rusty.rs`.
+
 - **ES-1 batched dense prefill** (`qwen4-greedy`, opt-in `RUSTY_BATCH_PREFILL`): HC mix і
   stateless-проєкції уваги/indexer виконуються одним matmul по рядках промпту
   (`qwen4exp::matmul_auto`/`hc_mix_rows`); GDN/conv/KV/QSA/MoE лишаються token-ordered,
@@ -16,6 +26,19 @@
   `state_cache_reuse_matches_fresh_prefill` зелений (store → hit → біт-ідентичне
   greedy-продовження); чужий/битий файл → звичайний prefill. Дефолт вимкнений, щоб
   A/B-заміри не кешувались непомітно.
+- **ES-3-d QSA >8k вимір (2026-12-13, виконано)**: реальний прогін на Qwen4-35B-A3B
+  split GGUF, промпт **8720 токенів**, 40 шарів, `RUSTY_BATCH_PREFILL=1`
+  (`rusty qwen4-greedy … @target/qsa_probe/prompt.txt 1 40`; `@<file>` читає промпт із
+  файлу — довгий/не-ASCII текст не влазить у Windows argv; `RUSTY_QSA_STATS=1` друкує
+  kept/total cells). Виміряно: wall **17 985 s ≈ 5 год** (**0.485 tok/s** prefill; на боксі
+  паралельно йшла легка робота, тож wall трохи завищений), I/O **9 767 528 555 008 B
+  (9.77 TB)** всього, з них 4 482 s у очікуванні read, QSA **kept 157 724 400 з
+  380 235 600 = 41.48 %** агрегатно; на повному 8.7k контексті бюджет 2048 cells дає
+  **≈23.5 % видимих / 76.5 % прихованих** cell-ів. Peak RSS (семпл кожні 10 s)
+  **1 197 388 KiB ≈ 1.14 GiB**. A/B зі state-cache: run 1 заслав
+  **503 394 410 B (480 MiB)**, run 2 hit → wall **6 s**, I/O 571 MB, top5/next-токен
+  **біт-ідентичні** (`[760:24.788 248069:15.546 2:15.217 510:15.147 13:14.087]`).
+  Numerics-only; жодного quality-claim.
 - **ES-7 expert placement (bounded) → NEGATIVE, без зміни дефолтів**: France-промпт +
   8 згенерованих токенів, 40 шарів, K=16/шар. Без кеша **151 s / 29.9 GB**; LFU
   **146 s / 26.4 GB** (hits 1958, +3.3%); post-prefill histogram seed + pin
@@ -33,8 +56,8 @@
   біт-ідентичний, worst rel 3.9% < 5% q8_1-бюджет). Робочий оракул на цьому боксі -
   `S:/rust/GSV/target/live/oracle.exe`; `oracle_qwen4.exe` з llama-rs падає segfault
   (перевірено 2026-12-12).
-- **Відкрито:** QSA на реальному >8k контексті не ганявся; vision/mmproj заблокований
-  відсутністю ваг; PH-406/PH-1206 owner-gated; точна парність з llama.cpp (q8_1) опційна.
+- **Відкрито:** vision/mmproj заблокований відсутністю ваг; PH-406/PH-1206 owner-gated;
+  точна парність з llama.cpp (q8_1) опційна.
 - Жодного image→answer або quality-claim (G13 blocked). `RUSTUP_TOOLCHAIN` не експортувати;
   MSYS2 bash, не PowerShell.
 - Решта нижче - історія.

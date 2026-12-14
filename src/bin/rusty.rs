@@ -754,7 +754,19 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         rusty_engine::gguf::parse_file_split(std::path::Path::new(path), 32 * 1024 * 1024).unwrap();
     let meta = rusty_engine::tokenizer::TokenizerMeta::from_file(&f);
     let bpe = rusty_engine::tokenizer::Bpe::from_meta(meta.clone());
-    let mut ids = bpe.encode(prompt).unwrap_or_default();
+    // `@<path>` reads the prompt from a UTF-8 file: long (>8k token) probes and
+    // non-ASCII text do not fit Windows argv reliably.
+    let prompt_text: String = match prompt.strip_prefix('@') {
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("rusty qwen4-greedy: read prompt file {p}: {e}");
+                std::process::exit(1);
+            }
+        },
+        None => prompt.to_string(),
+    };
+    let mut ids = bpe.encode(&prompt_text).unwrap_or_default();
     if ids.is_empty() {
         ids.push(0);
     }
@@ -768,6 +780,9 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
     let readers: RefCell<HashMap<String, (std::fs::File, usize)>> = RefCell::new(HashMap::new());
     let io_stats: RefCell<(u64, std::time::Duration)> =
         RefCell::new((0, std::time::Duration::ZERO));
+    // QSA kept-cell accounting (ES-3-d): (kept cells, visible cells) summed over
+    // every full-attn layer × prompt token; printed when RUSTY_QSA_STATS is set.
+    let qsa_stats: RefCell<(u64, u64)> = RefCell::new((0, 0));
     let read_range = |name: &str, off: usize, len: usize| -> Vec<u8> {
         let t0 = std::time::Instant::now();
         let mut map = readers.borrow_mut();
@@ -1445,6 +1460,11 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                 cb_dump(pos, layer, "indexer_score", &idx_scores);
                 let cell_mask =
                     rusty_engine::qwen4exp::qsa_cell_mask(&idx_scores, 4, 2048, n_cells);
+                if std::env::var_os("RUSTY_QSA_STATS").is_some() {
+                    let mut st = qsa_stats.borrow_mut();
+                    st.0 += cell_mask.iter().filter(|b| **b).count() as u64;
+                    st.1 += n_cells as u64;
+                }
 
                 let mut attn_out = vec![0.0f32; 4096];
                 let mut q_normed_all = vec![0.0f32; 4096];
@@ -1854,6 +1874,21 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
         eprintln!(
             "expert cache: hits={} misses={}",
             expert_cache_hits, expert_cache_misses
+        );
+    }
+    if std::env::var_os("RUSTY_QSA_STATS").is_some() {
+        let st = qsa_stats.borrow();
+        let ratio = if st.1 == 0 {
+            0.0
+        } else {
+            st.0 as f64 / st.1 as f64
+        };
+        eprintln!(
+            "qsa: kept {} of {} cells ({:.2}% kept, {:.2}% hidden)",
+            st.0,
+            st.1,
+            ratio * 100.0,
+            (1.0 - ratio) * 100.0
         );
     }
     if let Some(p) = dump_path {
