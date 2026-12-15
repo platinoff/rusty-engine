@@ -1882,6 +1882,8 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     st.0 += cell_mask.iter().filter(|b| **b).count() as u64;
                     st.1 += n_cells as u64;
                 }
+                // Row list: iterate the visible cells only, never rescan the mask.
+                let selected = rusty_engine::qwen4exp::visible_cells(&cell_mask);
 
                 let mut attn_out = vec![0.0f32; 4096];
                 let mut q_normed_all = vec![0.0f32; 4096];
@@ -1915,15 +1917,12 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                         gate_sig_all[h * 256 + i] = gate[i];
                     }
                     let kv = h / 8;
-                    // attention over the QSA-selected cells (dot-product scaled)
-                    let mut scores = Vec::with_capacity(kv_k[layer].len());
-                    for (tpos, entry) in kv_k[layer].iter().enumerate() {
-                        if !cell_mask[tpos] {
-                            scores.push(f32::NEG_INFINITY);
-                            continue;
-                        }
-                        let mut dot = 0.0f32;
+                    // attention over the QSA-selected cells (row list, not a full scan)
+                    let mut scores = Vec::with_capacity(selected.len());
+                    for &tpos in &selected {
+                        let entry = &kv_k[layer][tpos];
                         let kk = &entry[kv * 256..(kv + 1) * 256];
+                        let mut dot = 0.0f32;
                         for i in 0..256 {
                             dot += qh[i] * kk[i];
                         }
@@ -1935,16 +1934,16 @@ fn qwen4_greedy(path: &str, prompt: &str, max_new: usize, max_layers: usize) {
                     for e in exps.iter_mut() {
                         *e /= sum;
                     }
-                    for i in 0..256 {
-                        let mut acc = 0.0f32;
-                        for tpos in 0..kv_v[layer].len() {
-                            if !cell_mask[tpos] {
-                                continue;
-                            }
-                            acc += exps[tpos] * kv_v[layer][tpos][kv * 256 + i];
+                    let out_base = h * 256;
+                    for (j, &tpos) in selected.iter().enumerate() {
+                        let e = exps[j];
+                        let vrow = &kv_v[layer][tpos];
+                        for i in 0..256 {
+                            pregate[out_base + i] += e * vrow[kv * 256 + i];
                         }
-                        pregate[h * 256 + i] = acc;
-                        attn_out[h * 256 + i] = acc * gate[i];
+                    }
+                    for i in 0..256 {
+                        attn_out[out_base + i] = pregate[out_base + i] * gate[i];
                     }
                 }
                 cb_dump(pos, layer, "Qcur_full", &q_full);

@@ -663,6 +663,20 @@ pub fn qsa_cell_mask(
     mask
 }
 
+/// Compact a visible-cell mask into ascending cell indices.
+///
+/// The attention path iterates this row list instead of scanning every cell
+/// with a boolean mask (upstream llama.cpp PR #33007 direction: "attend to the
+/// QSA selection through K/V row lists"). Order is preserved, so the per-cell
+/// accumulation order stays identical to the masked scan.
+pub fn visible_cells(mask: &[bool]) -> Vec<usize> {
+    mask.iter()
+        .enumerate()
+        .filter(|(_, v)| **v)
+        .map(|(i, _)| i)
+        .collect()
+}
+
 #[cfg(test)]
 mod qsa_tests {
     use super::*;
@@ -728,6 +742,14 @@ mod qsa_tests {
         assert_eq!(kept.len(), 512 * 4 + 3);
         assert!(mask[n_cells - 1], "trailing cells stay visible");
         assert_eq!(mask.len(), n_cells);
+    }
+
+    #[test]
+    fn visible_cells_is_the_ascending_row_list() {
+        assert_eq!(visible_cells(&[true, false, true, true]), vec![0, 2, 3]);
+        assert_eq!(visible_cells(&[true, true]), vec![0, 1]);
+        assert!(visible_cells(&[false, false]).is_empty());
+        assert!(visible_cells(&[]).is_empty());
     }
 }
 
