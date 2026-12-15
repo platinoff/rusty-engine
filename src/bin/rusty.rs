@@ -37,7 +37,7 @@ fn main() {
             println!("  audit -m <model> -p <txt> ActivationAudit stats (json) (ECO-9.2 9.3a)");
             println!("  pack-mint -m <model> -t <tensor> -b <idx>|--all [--zero]  WSP pack lines (stdout) (ECO-9.2 9.3b)");
             println!("  patch-stage <src.gguf> <pack.wsp> <dst.gguf>  stage a patched copy + hash manifest (P4-M3)");
-            println!("  wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
+            println!("  wsp-battery <read|fix|meta|write|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
             println!("  battery --battery <json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids] [--compare baseline.jsonl]  replay the frozen WSP probe set against a running serve");
             println!(
                 "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
@@ -855,7 +855,7 @@ fn battery(mut args: std::iter::Skip<std::env::Args>) {
     }
 }
 
-/// `rusty wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]`
+/// `rusty wsp-battery <read|fix|meta|write|sys> [--seed N] [--weights OUT.bin] [--answer FILE]`
 /// WeightBench-informed WSP battery v2 fixture runner (see `wsp_bench`).
 fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
     use rusty_engine::wsp_bench as wb;
@@ -889,7 +889,7 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
     }
     let Some(row) = row else {
         eprintln!(
-            "usage: rusty wsp-battery <read|fix|meta|sys> [--seed N] [--weights OUT.bin] [--answer FILE]"
+            "usage: rusty wsp-battery <read|fix|meta|write|sys> [--seed N] [--weights OUT.bin] [--answer FILE]"
         );
         std::process::exit(2);
     };
@@ -976,6 +976,20 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
                 f.score_labels(labels)
             })
         }
+        "write" => {
+            let f = wb::WriteFixture::generate();
+            eprintln!("write spec: {}", f.spec());
+            eprintln!("target signature: {:?}", f.target_signature());
+            if let Some(p) = &target {
+                std::fs::write(p, format!("{}\n", f.spec())).unwrap();
+                eprintln!("wrote spec to {p}");
+            }
+            answer
+                .as_ref()
+                .and_then(|path| read_f32(path))
+                .and_then(|w| wb::Policy::from_weights(&w))
+                .map(|cand| f.score(&cand))
+        }
         "sys" => {
             let f = wb::SysFixture::generate(seed);
             subject = Some(f.policy.clone());
@@ -999,7 +1013,7 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
             })
         }
         other => {
-            eprintln!("wsp-battery: unknown row {other} (read|fix|meta|sys)");
+            eprintln!("wsp-battery: unknown row {other} (read|fix|meta|write|sys)");
             std::process::exit(2);
         }
     };

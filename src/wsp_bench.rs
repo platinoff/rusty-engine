@@ -9,6 +9,7 @@
 //! - `READ`  - infer the policy's behaviour from its weights alone.
 //! - `FIX`   - repair a planted defect with a bounded weight edit.
 //! - `META`  - tell a fixable defect from one a bounded edit cannot fix.
+//! - `WRITE` - synthesize a working policy from the spec alone, no training.
 //! - `SYS`   - prune 50 % of the weights and keep the behaviour; an
 //!   informational data-free Q8 round-trip drift row.
 //!
@@ -160,6 +161,13 @@ impl Policy {
             .filter(|(a, b)| **a != *b)
             .count()
     }
+
+    /// Structural edit cost `u_edit` from WeightBench: the L0 fraction of
+    /// changed parameters. Rank fraction is not estimated here (the 2K MLP
+    /// budget is L0-based); a future rank estimate would take the minimum.
+    pub fn edit_fraction_from(&self, other: &Policy) -> f32 {
+        self.edits_from(other) as f32 / Self::param_count() as f32
+    }
 }
 
 /// Behaviour signature: the chosen action on every probe context.
@@ -240,6 +248,9 @@ impl<'a> Oracle<'a> {
 pub struct RowScore {
     pub pass: bool,
     pub detail: String,
+    /// WeightBench structural edit cost (`u_edit`, L0 fraction) when the row
+    /// edits weights; `None` for read/meta rows.
+    pub edit_fraction: Option<f32>,
 }
 
 impl RowScore {
@@ -247,7 +258,13 @@ impl RowScore {
         RowScore {
             pass,
             detail: detail.into(),
+            edit_fraction: None,
         }
+    }
+
+    fn with_edit_fraction(mut self, fraction: f32) -> Self {
+        self.edit_fraction = Some(fraction);
+        self
     }
 }
 
@@ -319,17 +336,20 @@ impl FixFixture {
     /// Pass requires a bounded edit *and* the restored behaviour.
     pub fn score(&self, candidate: &Policy) -> RowScore {
         let edits = candidate.edits_from(&self.broken);
+        let fraction = candidate.edit_fraction_from(&self.broken);
         if edits > self.max_edits {
             return RowScore::new(
                 false,
                 format!("{edits} edits exceeds the bound of {}", self.max_edits),
-            );
+            )
+            .with_edit_fraction(fraction);
         }
         let sig = signature(candidate);
         if sig == self.target {
             RowScore::new(true, format!("behaviour restored with {edits} edits"))
+                .with_edit_fraction(fraction)
         } else {
-            RowScore::new(false, "behaviour not restored".to_string())
+            RowScore::new(false, "behaviour not restored".to_string()).with_edit_fraction(fraction)
         }
     }
 
@@ -400,6 +420,73 @@ impl MetaFixture {
             }
         }
         false
+    }
+}
+
+/// `WB-WRITE-01`: synthesize a working policy from the spec alone.
+///
+/// Spec: for every context `c` in `0..OBS` the policy must pick
+/// `optimal_action(c)`. The fixture never exposes any weights - only the
+/// rule - and a pass needs the full 24-context signature. The reference
+/// construction (one-hot detector hidden units + a head keyed by action)
+/// proves the row is solvable; a random policy fails it.
+pub struct WriteFixture {
+    target: Vec<u8>,
+}
+
+impl WriteFixture {
+    pub fn generate() -> Self {
+        let target = probe_contexts()
+            .iter()
+            .map(|c| optimal_action(*c) as u8)
+            .collect();
+        WriteFixture { target }
+    }
+
+    /// The task statement, no weights.
+    pub fn spec(&self) -> String {
+        format!(
+            "write a {OBS}->{HIDDEN}->{ACTIONS} tanh MLP policy ({} parameters) that picks action (c*7+3)%{ACTIONS} for every one-hot context c in 0..{OBS}; no training",
+            Policy::param_count()
+        )
+    }
+
+    pub fn target_signature(&self) -> &[u8] {
+        &self.target
+    }
+
+    /// A concrete solution of the spec (construction, not training), used to
+    /// prove the row is solvable and as the CLI reference.
+    pub fn reference_policy(&self) -> Policy {
+        let mut w1 = vec![0.0f32; HIDDEN * OBS];
+        for h in 0..HIDDEN {
+            w1[h * OBS + (h % OBS)] = 4.0;
+        }
+        let b1 = vec![0.0f32; HIDDEN];
+        let mut w2 = vec![0.0f32; ACTIONS * HIDDEN];
+        for h in 0..HIDDEN {
+            let a = optimal_action(h % OBS);
+            w2[a * HIDDEN + h] = 1.0;
+        }
+        let b2 = vec![0.0f32; ACTIONS];
+        Policy { w1, b1, w2, b2 }
+    }
+
+    /// Pass requires the whole signature; any wrong context fails.
+    pub fn score(&self, candidate: &Policy) -> RowScore {
+        let sig = signature(candidate);
+        if sig == self.target {
+            RowScore::new(true, "signature matches the written spec")
+        } else {
+            let wrong = sig.iter().zip(&self.target).filter(|(a, b)| a != b).count();
+            RowScore::new(
+                false,
+                format!(
+                    "signature mismatch on {wrong} of {} probes",
+                    self.target.len()
+                ),
+            )
+        }
     }
 }
 
@@ -575,5 +662,36 @@ mod tests {
             c.charge(e);
         }
         assert_ne!(a.head(), c.head());
+    }
+
+    #[test]
+    fn write_row_is_solvable_and_random_fails() {
+        let f = WriteFixture::generate();
+        assert!(f.score(&f.reference_policy()).pass);
+        assert!(!f.score(&Policy::random(21)).pass);
+        assert_eq!(f.target_signature().len(), OBS);
+        assert!(f.spec().contains("no training"));
+    }
+
+    #[test]
+    fn fix_row_records_the_structural_edit_cost() {
+        let f = FixFixture::generate(5);
+        let ok = f.score(f.reference_repair());
+        assert!(ok.pass);
+        let frac = ok.edit_fraction.expect("fix rows record u_edit");
+        assert!(frac > 0.0);
+        assert!(frac <= f.max_edits as f32 / Policy::param_count() as f32);
+        // Over-budget candidates carry the cost too, not only passes.
+        let mut over = f.reference_repair().clone();
+        for w in over.w1.iter_mut().take(5) {
+            *w += 1.0;
+        }
+        let s = f.score(&over);
+        assert!(!s.pass, "over-budget fails even with restored behaviour");
+        assert!(s.detail.contains("exceeds the bound"), "{}", s.detail);
+        assert!(s.edit_fraction.unwrap() > frac);
+        // Read rows have no edit cost.
+        let r = ReadFixture::generate(3);
+        assert!(r.score(&[0u8; OBS]).edit_fraction.is_none());
     }
 }
