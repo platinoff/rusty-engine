@@ -751,6 +751,65 @@ mod qsa_tests {
         assert!(visible_cells(&[false, false]).is_empty());
         assert!(visible_cells(&[]).is_empty());
     }
+
+    #[test]
+    fn row_list_matches_the_mask_scan_bitwise() {
+        let mask = qsa_cell_mask(&[1.0, 0.5, 2.0, 3.0, 0.1], 4, 8, 22);
+        let selected = visible_cells(&mask);
+        assert!(!selected.is_empty() && selected.len() < mask.len());
+        let n = 22;
+        let d = 8;
+        let q: Vec<f32> = (0..d).map(|i| (i as f32 * 0.37).sin()).collect();
+        let k: Vec<Vec<f32>> = (0..n)
+            .map(|t| (0..d).map(|i| ((t * d + i) as f32 * 0.11).cos()).collect())
+            .collect();
+        let v: Vec<Vec<f32>> = (0..n)
+            .map(|t| (0..d).map(|i| ((t * d + i) as f32 * 0.07).sin()).collect())
+            .collect();
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        // Old path: full scan with the mask, then a full-length softmax.
+        let mut old_scores = Vec::with_capacity(n);
+        for t in 0..n {
+            old_scores.push(if mask[t] {
+                dot(&q, &k[t]) / (d as f32).sqrt()
+            } else {
+                f32::NEG_INFINITY
+            });
+        }
+        let m = old_scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let mut old_e: Vec<f32> = old_scores.iter().map(|s| (s - m).exp()).collect();
+        let sum: f32 = old_e.iter().sum();
+        for e in old_e.iter_mut() {
+            *e /= sum;
+        }
+        let mut old_out = vec![0.0f32; d];
+        for i in 0..d {
+            for t in 0..n {
+                old_out[i] += old_e[t] * v[t][i];
+            }
+        }
+        // New path: row list only.
+        let mut new_scores = Vec::with_capacity(selected.len());
+        for &t in &selected {
+            new_scores.push(dot(&q, &k[t]) / (d as f32).sqrt());
+        }
+        let m2 = new_scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let mut new_e: Vec<f32> = new_scores.iter().map(|s| (s - m2).exp()).collect();
+        let sum2: f32 = new_e.iter().sum();
+        for e in new_e.iter_mut() {
+            *e /= sum2;
+        }
+        let mut new_out = vec![0.0f32; d];
+        for (j, &t) in selected.iter().enumerate() {
+            for i in 0..d {
+                new_out[i] += new_e[j] * v[t][i];
+            }
+        }
+        assert_eq!(
+            old_out, new_out,
+            "row list must match the mask scan bitwise"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

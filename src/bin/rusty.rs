@@ -1044,7 +1044,13 @@ fn wsp_battery(mut args: std::iter::Skip<std::env::Args>) {
     }
     match score {
         Some(s) => {
-            println!("row={row} seed={seed} pass={} ({})", s.pass, s.detail);
+            match s.edit_fraction {
+                Some(f) => println!(
+                    "row={row} seed={seed} pass={} ({}) edit_fraction={f:.6}",
+                    s.pass, s.detail
+                ),
+                None => println!("row={row} seed={seed} pass={} ({})", s.pass, s.detail),
+            }
             if !s.pass {
                 std::process::exit(1);
             }
