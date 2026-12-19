@@ -11,9 +11,11 @@ own bands.
   the environment of the machine running `rusty`; `data/` carries only
   `.gitkeep`. The worker sends the edge token as a header to the hub.
 - **Dependencies:** deliberately tiny — `memmap2` and `serde_json` at
-  runtime. `cargo deny check advisories` is clean (2026-12-18, no
-  `deny.toml` in tree yet, default config). `cargo-audit` was not installed
-  on the audit box, so RUSTSEC coverage is via cargo-deny's advisory DB.
+  runtime. `cargo deny check advisories` is clean (2026-12-18 audit);
+  since the 2026-12-18 dep-health band a pinned `deny.toml` (licenses +
+  bans, openssl banned) runs in `cargo xtask gate` on both graphs.
+  `cargo-audit` was not installed on the audit box, so RUSTSEC coverage is
+  via cargo-deny's advisory DB.
 - **Unsafe:** present and justified — SIMD kernels (`src/kernel.rs`, AVX2/
   SSE2/NEON dispatch behind runtime feature checks), the `memmap2` model
   mapping (`src/loader.rs`, `unsafe fn open` with a documented `# Safety`
@@ -28,7 +30,10 @@ own bands.
   (constant-time compare, `401` otherwise), and a non-loopback bind
   without a key prints a loud `SECURITY WARNING` at startup. Mitigations
   that exist: 1 MiB request cap, `max_tokens` clamped to 512, base64
-  image payloads size-capped and fail-closed. `--host 127.0.0.1`
+  image payloads size-capped and fail-closed, and (2026-12-19) socket
+  timeouts on every accepted connection — 30 s read idle, 120 s total
+  request-read deadline, 30 s write idle — so a slow or idle client cannot
+  hold the one-at-a-time serve loop. `--host 127.0.0.1`
   restores loopback-only.
 - **Unwrap/expect:** common in CLI/GGUF-parsing paths; malformed model
   files can panic the process (DoS of itself, no memory unsafety beyond
@@ -41,22 +46,25 @@ own bands.
    is unset (startup warns). Making the key mandatory on LAN binds, or
    flipping the default to loopback, is an owner decision. Trusted LAN
    only; never port-forward `:8092`.
-2. **No read/write timeout on serve connections** and one connection is
-   served at a time: a slow or idle client can stall the loop for
-   everyone. Add socket timeouts (the hub worker client already sets a
-   read timeout).
+2. ~~**No read/write timeout on serve connections**~~ **Fixed
+   2026-12-19:** read/write socket timeouts plus a total request-read
+   deadline (see Listeners above), with idle-client and slow-drip
+   regression tests. One connection is still served at a time by design
+   (single-model inference), so a legitimate long generation still queues
+   everyone behind it.
 3. **Plain HTTP everywhere** (serve, hub heartbeat/worker). Fine on a
    trusted LAN; the edge token is observable to a LAN sniffer.
 4. **Mmap contract:** if a model file is modified while mapped, behaviour
    is undefined per `memmap2`. Documented at the call site; do not map
    files other processes write to.
-5. **No `deny.toml`** — advisory checks run on defaults; pin a config and
-   add it to `cargo xtask check`.
+5. ~~**No `deny.toml`**~~ **Fixed 2026-12-18:** pinned `deny.toml`
+   (licenses + bans) runs in `cargo xtask gate`; advisory checks remain a
+   manual/radar step, not a gate step.
 
 ## Recommendations
 
-- Socket timeouts on serve connections (auth key landed 2026-12-18), keep caps as-is.
-- `deny.toml` + `cargo deny check` in the gate; `cargo-audit` in CI.
+- `cargo-audit` in CI (socket timeouts landed 2026-12-19, `deny.toml`
+  in the gate since 2026-12-18).
 - Fuzz-ish regression fixtures for GGUF header parsing (truncated/hostile
   headers should error, not panic).
 
