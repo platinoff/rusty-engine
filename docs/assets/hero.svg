@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-label="rusty-engine: pure-Rust Mixture-of-Experts inference engine for the GSV ecosystem">
+<title>rusty-engine</title>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b0e1a"/><stop offset="1" stop-color="#141a2e"/></linearGradient>
+<radialGradient id="glow"><stop offset="0" stop-color="#f74c00" stop-opacity=".5"/><stop offset="1" stop-color="#f74c00" stop-opacity="0"/></radialGradient>
+<circle id="s" r="1.6" fill="#e8ecf4"/><circle id="e" r="17" fill="#1c2440" stroke="#dea584" stroke-width="2"/>
+<style>text{font-family:system-ui,sans-serif;fill:#e8ecf4}.t{font-size:56px;font-weight:700}.u{font-size:20px;fill:#aeb8cf}.l{stroke:#f74c00;stroke-width:2;fill:none;opacity:.75}</style>
+</defs>
+<rect width="960" height="360" fill="url(#bg)"/>
+<g><use href="#s" x="60" y="40"/><use href="#s" x="200" y="310"/><use href="#s" x="360" y="55"/><use href="#s" x="540" y="325"/><use href="#s" x="890" y="60"/><use href="#s" x="915" y="300"/><use href="#s" x="90" y="210" opacity=".6"/><animate attributeName="opacity" values="1;.45;1" dur="5s" repeatCount="indefinite"/></g>
+<circle cx="730" cy="180" r="155" fill="url(#glow)"><animate attributeName="r" values="145;162;145" dur="6s" repeatCount="indefinite"/></circle>
+<g>
+<path class="l" d="M650 180 L742 92 M650 180 L772 142 M650 180 L772 222 M650 180 L738 272" stroke-dasharray="7 6"><animate attributeName="stroke-dashoffset" values="26;0" dur="1.8s" repeatCount="indefinite"/></path>
+<circle cx="632" cy="180" r="30" fill="#f74c00"/><text x="632" y="187" text-anchor="middle" font-size="17" font-weight="700" fill="#141a2e">top-k</text>
+<use href="#e" x="760" y="88"/><use href="#e" x="790" y="140"/><use href="#e" x="790" y="224"/><use href="#e" x="756" y="276"/>
+<circle cx="790" cy="140" r="17" fill="#f74c00"><animate attributeName="opacity" values="1;.35;1" dur="2.2s" repeatCount="indefinite"/></circle>
+<circle cx="756" cy="276" r="17" fill="#f74c00"><animate attributeName="opacity" values=".35;1;.35" dur="2.2s" repeatCount="indefinite"/></circle>
+<text x="760" y="52" text-anchor="middle" font-size="16" fill="#dea584">experts</text>
+</g>
+<text class="t" x="64" y="148">rusty-engine</text>
+<text class="u" x="66" y="192">Pure-Rust Mixture-of-Experts inference,</text>
+<text class="u" x="66" y="220">GGUF-first, orchestrated by the GSV hub.</text>
+<text x="66" y="268" font-size="16" fill="#dea584">native Rust MoE · quantized kernels · serve :8092</text>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="rusty-engine architecture: GGUF model through MoE router and experts to sampler, served over HTTP and supervised by the GSV hub">
+<title>rusty-engine architecture</title>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b0e1a"/><stop offset="1" stop-color="#141a2e"/></linearGradient>
+<circle id="s" r="1.5" fill="#e8ecf4"/>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#f74c00"/></marker>
+<style>text{font-family:system-ui,sans-serif;fill:#e8ecf4;text-anchor:middle}.h{font-size:20px;font-weight:700}.u{font-size:14px;fill:#aeb8cf}.b{fill:#1c2440;stroke:#3a4670;stroke-width:1.5;rx:14}.o{stroke:#f74c00;stroke-width:2}.l{stroke:#f74c00;stroke-width:2;fill:none;marker-end:url(#a)}</style>
+</defs>
+<rect width="960" height="300" fill="url(#bg)"/>
+<g><use href="#s" x="50" y="34"/><use href="#s" x="480" y="26"/><use href="#s" x="905" y="42"/><use href="#s" x="260" y="274"/><use href="#s" x="700" y="270"/><animate attributeName="opacity" values="1;.4;1" dur="5s" repeatCount="indefinite"/></g>
+<rect class="b" x="30" y="105" width="180" height="96"/><text class="h" x="120" y="144">GGUF model</text><text class="u" x="120" y="168">mmap · dequant</text><text class="u" x="120" y="188">Q4/Q5/Q6/Q8 kernels</text>
+<rect class="b o" x="270" y="105" width="200" height="96"/><text class="h" x="370" y="144">MoE core</text><text class="u" x="370" y="168">router top-k · expert FFN</text><text class="u" x="370" y="188">attention · KV · sampler</text>
+<rect class="b" x="530" y="60" width="190" height="84"/><text class="h" x="625" y="96">rusty serve :8092</text><text class="u" x="625" y="120">OpenAI-compat HTTP + SSE</text>
+<rect class="b" x="530" y="180" width="190" height="84"/><text class="h" x="625" y="216">rusty run / CLI</text><text class="u" x="625" y="240">inspect · tokenize · bench</text>
+<rect class="b" x="770" y="105" width="165" height="96"/><text class="h" x="852" y="144">GSV hub :9999</text><text class="u" x="852" y="168">master / supervisor</text><text class="u" x="852" y="188">heartbeat · placement</text>
+<path class="l" d="M214 153 L266 153"/>
+<path class="l" d="M474 132 C500 118 500 108 526 104" stroke-dasharray="7 6"><animate attributeName="stroke-dashoffset" values="26;0" dur="1.6s" repeatCount="indefinite"/></path>
+<path class="l" d="M474 178 C500 196 500 208 526 218"/>
+<path class="l" d="M724 120 C748 128 748 138 766 144"/>
+<text class="u" x="480" y="50">one portable binary: rusty.exe / rusty / rusty.apk</text>
+</svg>

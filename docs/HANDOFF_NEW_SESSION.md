@@ -1,5 +1,48 @@
 # HANDOFF_NEW_SESSION — rusty-engine
 
+
+## Dep-health банда 2026-12-18 (Muse Linux)
+- Додано `deny.toml` за зразком GSV (включно з openssl-баном). Перевірено після LAN-банди: `cargo deny --target x86_64-pc-windows-gnu|x86_64-unknown-linux-gnu check licenses bans` = ok/ok на обох графах (лише unmatched-allowance warning Zlib).
+- LICENSE (MIT) уже був. Власнику: нічого нового; Windows-гейт SubQ при прийманні гілки.
+
+## LAN-банда 2026-12-18 (Muse Linux, ця гілка)
+- `rusty serve`: opt-in `--api-key`/`RUSTY_API_KEY` (Bearer на все, крім `GET /health`, constant-time, 401); LAN-bind без ключа = `SECURITY WARNING`. Дефолт `0.0.0.0:8092` (band 233) без змін.
+- Гейт Linux: fmt чисто, clippy `-D warnings` 0, тести 416/0, ratio ~99.63% (rs/(rs+js+json)); смоук: health 200, models без ключа 401, з ключем 200.
+- Власнику: ввімкнути ключ для пірів/хаба або лишити trusted-LAN; socket-timeouts на serve — наступний кандидат із SECURITY.md.
+
+## 🔴 ПРИЙМАННЯ 2026-12-18 — Muse (Linux) → SubQ (Windows S:/rust)
+
+Власник скаже: **«продовжуй згідно планів»** — це і є інструкція прийняти цю гілку.
+Автор роботи нижче: **Muse у Linux** (2026-12-18), Windows-збірка НЕ перевірялась — її перевіряє **SubQ під Windows**.
+
+- **Гілка:** `linux-port` поверх `main`; пуш у GitHub заблокований, доки власник не вибере репозиторії для GitHub App (403 Resource not accessible by integration). Коли гілка з'явиться на remote — `git fetch origin && git checkout linux-port`.
+- **Коміти Muse (від бази до HEAD, без цього handoff-коміту):**
+  - `baff039` deps memchr 2.8.3→2.8.4 precise
+  - `7a96066` SVG hero/architecture, README, SECURITY
+- **Що зроблено:** верифікація зелена на Linux; README/SECURITY чесні.
+- **Гейт на Linux (Muse):** 413/0 тестів виміряно на Linux (47 ignored; раніше заявлялось 415 — SubQ звірити на Windows), clippy 0, ratio 99.58%.
+- **Ризики саме Windows-збірки:** розбіжність 413 vs 415 тестів — перевірити, чи 2 тести Windows-only; serve 0.0.0.0:8092 без auth за дизайном.
+- **Наступні банди за планом:** за планом проєкту; мітигації LAN-поверхні в SECURITY.md.
+
+**Кроки приймання SubQ (MSYS2 bash, канон):**
+```bash
+export PATH="/c/Users/plati/.cargo/bin:$HOME/.cargo/bin:/ucrt64/bin:/usr/bin:$PATH"
+unset RUSTUP_TOOLCHAIN  # rust-toolchain.toml пінить stable-x86_64-pc-windows-gnu; ${USER} в MSYS порожній
+cd /s/rust/rusty-engine
+git fetch origin && git checkout linux-port && git status -sb
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+# ratio: канонічний loc-audit проєкту/GSV --stretch-96, де він є
+git checkout main && git merge --no-ff linux-port
+git push origin main && git branch -d linux-port && git push origin --delete linux-port
+```
+
+**Критерії готовності приймання:** MSYS2-гейт зелений на Windows, merge у базову гілку, гілку `linux-port` видалено локально й на remote, цей handoff оновлено одним рядком про merge (дата, merge-коміт). Якщо гейт червоний — не мерджити, зафіксувати першу помилку тут і окремою бандою фіксити; Windows-гілки коду не переписувати заради Linux.
+**Не чіпати без власника:** RS27-5 рішення, owner-gate проєкти, секрети/`.env*`/`data/*`, `git add -A` заборонено.
+
+---
+
 **Продукт:** `rusty-engine` · Сесійна мова: «концепція → роадмеп → тікети → drain».
 **Host:** GSV hub (`S:/rust/GSV`, `:9999`) = master; це — portable plugin.
 
@@ -1179,3 +1222,42 @@ fingerprint + `moe_parity` (3) + `dense_runner_loads_real_qwen` **ok** (greedy-�
 ### Продовження 38 - 2026-12-12: P3-6w (QSA helper)
 
 - `3fbfa5a` P3-6w: вибір QSA-блоків винесено з `qwen4-greedy` у `qwen4exp::qsa_cell_mask` - чиста детермінована функція (топ-блоки за score, хвіст неповного блоку завжди видимий, стабільні нічиї, `block 0` = 1) + 6 юніт-тестів. Поведінка на реальному шляху не змінилась (NaN-безпечний compare замість `unwrap`). `cargo xtask check` зелений.
+
+## Gate + швидкість збірок (2026-12-18, Muse Linux -> SubQ Windows)
+
+- **Одна команда банди: `cargo xtask gate`** = fmt `--all -- --check` ->
+  clippy `--all-targets -D warnings` -> `cargo test --workspace` (LOC-рашет
+  >=0.95 їде всередині `tests/ui_glue_contracts.rs`, окремого ratio-кроку
+  нема свідомо) -> cargo-deny licenses+bans (обидва графи з deny.toml).
+  Fail-fast, таймінг кожного кроку, ненульовий exit на першому FAIL.
+  Якщо cargo-deny на боксі нема - крок друкує гучний `SKIP` і гейт не
+  падає (інсталяція = рішення власника); коли є - вердикт жорсткий.
+  Заодно `check`/`clippy` у xtask приведено до AGENTS: clippy тепер з
+  `-D warnings` (раніше було без).
+- Linux-доказ (4 CPU, теплий target): fmt 2.40s, clippy 0.51s, test
+  14.51s (414 passed, 0 failed), deny 2.38s (ok/ok обидва графи),
+  **total 19.81s**. Перший прогін після зміни профілю - 166.93s
+  (перекомпіляція всього під новий debuginfo, одноразово).
+- **Профіль: додано `[profile.dev] debug = 1` + `[profile.test] debug = 1`**
+  (line tables, backtrace тримає file:line; як у gsv-fruttyfly). Вимір
+  Linux, чистий `cargo test --no-run` у свіжому target: debug=2 (дефолт)
+  65.6s / touch-rebuild 12.4s / target 784 MB -> debug=1 **53.2s (-19%) /
+  10.3s (-17%) / 590 MB (-25%)**. Для дебагера з повним debuginfo:
+  `cargo build --config profile.dev.debug=true` (одноразова перезбірка).
+  Incremental лишили ввімкненим (дефолт): він допомагає touch-циклу, а
+  його ціна тут не вимірювалась як проблема.
+- **Не вмикати без власника** (потребують інсталяції на його машині):
+  - `sccache` - інкрементальні крейти й bin/proc-macro не кешуються;
+    тут incremental увімкнено, тож sccache вимагав би `CARGO_INCREMENTAL=0`
+    і обміну touch-швидкості на чисті збірки/спільні залежності між
+    сусідніми проєктами.
+  - `cargo-nextest` - офіційні бенчі 1.37-3.38x лише на прогоні тестів
+    (16 ядер, без збірки); doctests не вміє (окремо `cargo test --doc`),
+    на Windows spawn процесів повільний. Наш test-крок теплим - 14.5s.
+  - `mold` - ELF-only, COFF/Windows не вміє взагалі; на Linux x86_64
+    rustc >= 1.90 і так лінкує bundled rust-lld. Для windows-gnu єдиний
+    кандидат - lld (MinGW), але заміна лінкера = рішення власника з
+    виміром до/після.
+- `codegen-units`/`split-debuginfo` не чіпати без виміру: дефолти
+  (256 incremental / 16 ні) збалансовані, split-debuginfo
+  платформозалежний. Якщо лінк впирається в RAM - `CARGO_BUILD_JOBS=2`.

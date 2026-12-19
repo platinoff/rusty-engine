@@ -1,11 +1,16 @@
 //! `cargo xtask <cmd>` — dev loop for rusty-engine.
 //!
-//! Subcommands: banner · fmt · clippy · test · check · **build-matrix** (B6 `PH-605`).
+//! Subcommands: banner · fmt · clippy · test · check · **gate** · **build-matrix** (B6 `PH-605`).
+//! `gate` is the one band gate: fmt `--check` → clippy `-D warnings` → test
+//! (the LOC ratchet ≥0.95 rides inside `tests/ui_glue_contracts.rs`) →
+//! cargo-deny licenses+bans on both graphs; each step timed, fail-fast,
+//! nonzero exit on the first failure.
 //! `build-matrix` prints the OS×arch target matrix and, for any cross-compiled artifacts
 //! already present under `target/<triple>/release/rusty*`, their SHA-256 (pure `std`, no
 //! deps). Band-gated verbs (`dist`) are added later.
 
 use std::process::Command;
+use std::time::Instant;
 
 /// One build target: cargo triple, OS, arch, and artifact basename per B6.
 pub struct Target {
@@ -249,16 +254,27 @@ fn main() {
     match cmd {
         "banner" => {
             println!(
-                "rusty-engine xtask: banner | fmt | clippy | test | check | build-matrix [--build]"
+                "rusty-engine xtask: banner | fmt | clippy | test | check | gate | build-matrix [--build]"
             )
         }
         "fmt" => run("cargo", &["fmt", "--all"]),
-        "clippy" => run("cargo", &["clippy", "--all-targets"]),
+        "clippy" => run(
+            "cargo",
+            &["clippy", "--all-targets", "--", "-D", "warnings"],
+        ),
         "test" => run("cargo", &["test"]),
         "check" => {
             run("cargo", &["fmt", "--all"]);
-            run("cargo", &["clippy", "--all-targets"]);
+            run(
+                "cargo",
+                &["clippy", "--all-targets", "--", "-D", "warnings"],
+            );
             run("cargo", &["test"]);
+        }
+        "gate" => {
+            if !gate() {
+                std::process::exit(1);
+            }
         }
         "build-matrix" => build_matrix(args.iter().any(|a| a == "--build")),
         other => {
@@ -266,6 +282,65 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// The band gate (canon order), fail-fast with per-step timings so the
+/// summary shows where the minutes go on weak hardware. The Rust-ratio
+/// ratchet is not a separate step here: it lives in
+/// `tests/ui_glue_contracts.rs` and runs inside the test step.
+fn gate() -> bool {
+    fn sh(args: &[&str]) -> bool {
+        println!("$ cargo {}", args.join(" "));
+        run_status("cargo", args)
+    }
+    let steps: [(&str, fn() -> bool); 4] = [
+        ("fmt", || sh(&["fmt", "--all", "--", "--check"])),
+        ("clippy", || {
+            sh(&["clippy", "--all-targets", "--", "-D", "warnings"])
+        }),
+        ("test", || sh(&["test", "--workspace"])),
+        ("deny", deny),
+    ];
+    let total = Instant::now();
+    for (name, step) in steps {
+        let started = Instant::now();
+        let ok = step();
+        println!(
+            "gate: {name:<6} {} {:.2}s",
+            if ok { "PASS" } else { "FAIL" },
+            started.elapsed().as_secs_f64()
+        );
+        if !ok {
+            println!(
+                "gate: FAIL at {name} (total {:.2}s)",
+                total.elapsed().as_secs_f64()
+            );
+            return false;
+        }
+    }
+    println!("gate: PASS (total {:.2}s)", total.elapsed().as_secs_f64());
+    true
+}
+
+/// cargo-deny licenses+bans per shipping graph (deny.toml `[graph]`).
+/// A missing cargo-deny is a loud SKIP, not a failure: the tool is an
+/// owner-box install decision, and the gate must stay runnable without it.
+/// When present, its verdict is hard.
+fn deny() -> bool {
+    let present = capture("cargo", &["deny", "--version"]).is_some();
+    if !present {
+        println!("gate: deny SKIP (cargo-deny not installed; owner decision)");
+        return true;
+    }
+    ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu"]
+        .iter()
+        .all(|target| {
+            println!("$ cargo deny --target {target} check licenses bans");
+            run_status(
+                "cargo",
+                &["deny", "--target", target, "check", "licenses", "bans"],
+            )
+        })
 }
 
 fn run(prog: &str, args: &[&str]) {

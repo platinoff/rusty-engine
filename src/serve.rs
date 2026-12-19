@@ -2,11 +2,61 @@
 //! so the server, client and UI agree on paths; `PH-501a` adds a **std-only** request→
 //! response layer (`crate::http::route`) and this thin `std::net` pump over it. PH-507
 //! moves the bind to LAN-first (band 233): `rusty serve` defaults to `0.0.0.0`,
-//! `--host` overrides. Model chat streams SSE on `stream:true` (PH-507, bunke-rock
+//! `--host` overrides. No auth by default (trusted LAN); set
+//! `--api-key`/`RUSTY_API_KEY` to require `Authorization: Bearer <key>` on
+//! everything except `GET /health` — startup warns loudly when a
+//! non-loopback bind runs without a key. Model chat streams SSE on `stream:true` (PH-507, bunke-rock
 //! contract); full streaming/multi-slot wiring stays in B5.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+
+/// True when `host` only accepts local connections.
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost")
+        || h.parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+/// Constant-time-ish equality for the API key (length leaks, content does not).
+fn key_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// `Authorization: Bearer <key>` check against the raw request head.
+/// No configured key = open (trusted-LAN default, warned at startup);
+/// `GET /health` stays open for keep-live probes either way.
+pub fn authorized(head: &str, api_key: Option<&str>) -> bool {
+    let Some(key) = api_key.filter(|k| !k.is_empty()) else {
+        return true;
+    };
+    if head.starts_with("GET /health") {
+        return true;
+    }
+    head.lines().skip(1).any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("authorization")
+                && v.trim()
+                    .strip_prefix("Bearer ")
+                    .is_some_and(|t| key_eq(t.trim(), key))
+        })
+    })
+}
+
+/// API key from `RUSTY_API_KEY` (the CLI `--api-key` sets the same env var
+/// before serving), read once per process.
+fn api_key_from_env() -> Option<&'static str> {
+    static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        std::env::var("RUSTY_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+    })
+    .as_deref()
+}
 
 pub const PATH_MODELS: &str = "/v1/models";
 pub const PATH_CHAT_COMPLETIONS: &str = "/v1/chat/completions";
@@ -133,6 +183,15 @@ pub fn handle_conn(
         }
     }
     let text = String::from_utf8_lossy(&buf[..filled]).into_owned();
+    if !authorized(&text, api_key_from_env()) {
+        let resp = crate::http::Response::json(
+            401,
+            r#"{"error":"missing or bad API key (Authorization: Bearer <key>)"}"#.to_string(),
+        );
+        stream.write_all(&resp.to_http_bytes())?;
+        stream.flush()?;
+        return Ok(());
+    }
     let head = text.lines().next().unwrap_or("");
     let is_chat = head.starts_with("POST ") && head.contains(PATH_CHAT_COMPLETIONS);
     let resp = match model {
@@ -295,6 +354,23 @@ mod tests {
         assert!(resp.contains("chat.completion.chunk"));
         assert!(resp.ends_with("data: [DONE]\n\n"), "{resp}");
         th.join().expect("server thread");
+    }
+
+    #[test]
+    fn api_key_gate() {
+        assert!(authorized(
+            "POST /v1/chat/completions HTTP/1.1\r\n\r\n",
+            None
+        ));
+        assert!(authorized("GET /health HTTP/1.1\r\n\r\n", Some("s3cret")));
+        let head = "POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer s3cret\r\n\r\n";
+        assert!(authorized(head, Some("s3cret")));
+        assert!(!authorized(head, Some("wrong")));
+        assert!(!authorized(
+            "GET /v1/models HTTP/1.1\r\n\r\n",
+            Some("s3cret")
+        ));
+        assert!(is_loopback_host("127.0.0.1") && !is_loopback_host("0.0.0.0"));
     }
 
     #[test]
