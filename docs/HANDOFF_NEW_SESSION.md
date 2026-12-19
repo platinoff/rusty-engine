@@ -1,5 +1,9 @@
 # HANDOFF_NEW_SESSION — rusty-engine
 
+## Cursor-rules банда 2026-12-19 (Muse Linux, гілка `linux-port`)
+- Додано власні `.cursor/rules/*.mdc` проєкту (раніше був лише `.cursor/mcp.json`): `rusty-engine.mdc` (MoE-ядро/GGUF, модельна політика MiniCPM-V 4.7 / Qwen2.5 лише оракул — плани не вигадувати, opt-in API key, `debug=1` профіль, Docker dry-run), `msys2-windows-gnu.mdc` (MSYS2 bash, floating `stable-x86_64-pc-windows-gnu` без хардкоду версії/шляху, без npm; Linux override `RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu`), `rust-band-gate.mdc` (Rust-first/no Python, одна банда ≤10 / один коміт, гейт однією командою `cargo xtask gate`, явний стейджинг, handoff у тому ж коміті).
+- Гейт Linux: `cargo xtask gate` PASS 10.92 с (fmt `--check` чисто, clippy `--all-targets -D warnings` 0, тести 414/0, 47 ignored, cargo-deny licenses+bans ok/ok обидва графи; лише unmatched-allowance warnings).
+- SubQ при прийманні: MSYS2-гейт під Windows; перевірити, що Cursor/Grok підхопив правила у вікні rusty-engine. Власнику: нових рішень нема.
 
 ## Dep-health банда 2026-12-18 (Muse Linux)
 - Додано `deny.toml` за зразком GSV (включно з openssl-баном). Перевірено після LAN-банди: `cargo deny --target x86_64-pc-windows-gnu|x86_64-unknown-linux-gnu check licenses bans` = ok/ok на обох графах (лише unmatched-allowance warning Zlib).

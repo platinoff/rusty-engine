@@ -1,0 +1,35 @@
+---
+description: MSYS2 bash + stable-x86_64-pc-windows-gnu on Windows; Linux override off-box
+alwaysApply: true
+---
+
+# Shell & toolchain
+
+## Windows (owner box)
+
+- All `cargo` / `git` / scripts run in **MSYS2 bash** (UCRT64),
+  never PowerShell or cmd.
+- `rust-toolchain.toml` pins `stable-x86_64-pc-windows-gnu`; it
+  **floats with latest stable** — do not hardcode or expect a fixed
+  rustc version, and do not export `RUSTUP_TOOLCHAIN` inside this
+  repo (the override would beat the pin).
+- The rustup shim dir goes first on `PATH` per the GSV `AGENTS.md`
+  canon. Never build that path from a user-name variable: it is
+  empty in MSYS2 bash, `PATH` then falls back to the MSYS2 cargo
+  and silently bypasses the toolchain pin.
+- `npm` / Node are not installed and not used here. Everything is
+  Rust (`cargo`, `cargo xtask`, `cargo run --bin …`) + MSYS2 bash.
+- Open only this folder (or the GSV-first workspace) so the folder
+  MCP in `.cursor/mcp.json` stays wired; never User-scope MCP.
+
+## Linux (off-box agent)
+
+- The windows-gnu pin does not apply off Windows. Override per
+  command, without editing `rust-toolchain.toml`:
+
+  ```bash
+  RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu cargo xtask gate
+  ```
+
+- Report Linux gate numbers as Linux numbers; the Windows MSYS2
+  gate is rerun by the receiving agent before merge.
