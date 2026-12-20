@@ -1,5 +1,10 @@
 # HANDOFF_NEW_SESSION — rusty-engine
 
+## Приймання `linux-port` 2026-12-20 (SubQ Windows, MSYS2): MERGED
+- `linux-port` (snapshot `c65ea5d`: Muse 2026-12-18..20 — cursor rules, deny.toml, README/SECURITY/SVG, xtask gate, socket timeouts на `rusty serve`, OpenCode V2) → `main` merge `7685df6` (`--no-ff`). `linux-port` видалено локально й на remote.
+- Windows-гейт `cargo xtask gate`: **PASS 81.64s** — fmt PASS 4.10s · clippy PASS 22.71s (`--all-targets -D warnings`) · test PASS 32.60s (**416 passed / 0 failed / 47 ignored**: lib 350 + rusty bin 2 + dense_gen 5 + moe_expert_loader 7 + q35_state_cache 4 + q35moe_topology 3 + qwen35_parity 1 + runner35_gen 3 + scaffold_contracts 4 + serve 5 + text_gen 5 + vision 6 + vision_prefill 5 + vit_compressor 5 + vit_tower 8 + xtask 3; ignored — real-model/pack/L: evidence тести як на Linux) · deny PASS 22.23s обидва графи (windows-gnu + linux-gnu: `bans ok, licenses ok`, лише unmatched-allowance warnings).
+- Відкриті рішення власника без змін (обов'язковий API key на LAN, sccache/nextest/lld, RS27-5).
+
 ## Банда автоматизації 2026-12-20 (Muse Linux, гілка `linux-port`): OpenCode конфіг V1→V2
 - Кореневий `opencode.json` переведено у native V2 форму за зразком LinFS/telenetis/llama-rs/rebook (тільки формат, код не чіпався): `skills` тепер масив `["S:/rust/GSV/.agents/skills"]` замість об'єкта `skills.paths`, MCP `gsv_mcp_openbot` переїхав під `mcp.servers` (був напряму `mcp.gsv_mcp_openbot`). Усі значення й Windows-шляхи дослівно без змін: `$schema`, `model`/`small_model` = `opencode-go/qwen3.8-flash`, `instructions` (`S:/rust/GSV/AGENTS.md`, `AGENTS.md`, `docs/NEXT_SESSION_PROMPT.md`), `type: local`, `command` (`S:/rust/GSV/target/live/gsv-mcp.exe --repo-root S:/rust/GSV`), `cwd: S:/rust/GSV`. JSON валідний.
 - Гейт однією командою `RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu cargo xtask gate` (Linux): **PASS** total 22.27 с — fmt PASS 2.80 с, clippy `-D warnings` PASS 0.61 с, тести **416/0** (47 ignored; UI LOC-ratchet ≥0.95 всередині тестів) 15.90 с, deny licenses+bans ok/ok обидва графи 2.95 с (лише unmatched-allowance warnings). Windows/MSYS2 не перевірялось.
