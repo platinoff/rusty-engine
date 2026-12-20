@@ -1,5 +1,7 @@
 # rusty-engine
 
+![rusty-engine: pure-Rust Mixture-of-Experts inference engine for the GSV ecosystem](docs/assets/hero.svg)
+
 **Pure-Rust Mixture-of-Experts inference engine (GGUF-first), orchestrated by a
 GSV-native master/slave supervisor.**
 
@@ -28,6 +30,8 @@ Windows/Linux hosts and Android slaves over local Wi-Fi/LAN.
 | [`docs/HANDOFF_NEW_SESSION.md`](docs/HANDOFF_NEW_SESSION.md) | журнал сесій |
 | [`docs/NEXT_SESSION_PROMPT.md`](docs/NEXT_SESSION_PROMPT.md) | наступний крок (owner pick) |
 
+![Architecture: GGUF model through MoE router and experts to sampler, served over HTTP and supervised by the GSV hub](docs/assets/architecture.svg)
+
 ## Quick start
 
 ```bash
@@ -35,7 +39,20 @@ cargo xtask check        # fmt → clippy -D warnings → test
 cargo build --release    # -> target/release/rusty(.exe)
 cargo run --bin rusty -- --version
 cargo run --bin rusty -- --help
+cargo run --bin rusty -- inspect <model.gguf>          # GGUF metadata summary
+cargo run --bin rusty -- tokenize -m <model.gguf> -p <text>
+cargo run --bin rusty -- run -m <model.gguf> -p <text> # greedy BPE generation
+cargo run --bin rusty -- serve                         # OpenAI-compat HTTP :8092 (LAN-first, see Security)
+cargo run --bin rusty -- serve --host 127.0.0.1        # loopback-only serve
+cargo run --bin rusty -- serve --api-key <key>         # LAN + Bearer auth (or RUSTY_API_KEY)
 ```
+
+Features (all off by default, portable scalar oracle is the baseline):
+`sse`, `avx`, `neon` SIMD-backend markers for kernel dispatch. Runtime
+deps are only `memmap2` + `serde_json`. Verified 2026-12-18 on Linux
+(`linux-port`): **413 tests / 0 failed** (`cargo test --workspace`,
+47 ignored), clippy clean, Rust ratio
+**99.58%** (`.rs` / `.rs + .js + .html + .css`; docs/SVG are not code).
 
 ## Secrets
 
@@ -43,6 +60,18 @@ This tree is safe to publish because it does not carry hub credentials.
 `GSV_EDGE_TOKEN` and any `.env` live only on the machine that runs `rusty`.
 Someone else using the GSV ecosystem creates those on their own hub and
 exports them in the environment. Do not commit them.
+
+## Security
+
+`rusty serve` binds `0.0.0.0:8092` by default; auth is opt-in
+(`--api-key <key>` / `RUSTY_API_KEY`, Bearer header, `/health` exempt) and
+a LAN bind without a key warns loudly at startup (trusted LAN only;
+`--host 127.0.0.1` for loopback, never port-forward).
+Request size and `max_tokens` are capped. `unsafe` is confined to SIMD
+kernels, the documented `memmap2` contract and the worker pool, with
+SAFETY comments; `cargo deny check advisories` was clean at the
+2026-12-18 audit. Full posture, known weaknesses and recommendations:
+[`SECURITY.md`](SECURITY.md).
 
 ## Status (verified 2026-11-24, HEAD `61bb0ba` — PH-1204 plumbing; PH-1305 parity ✅ 2026-11-11)
 

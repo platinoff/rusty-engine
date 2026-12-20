@@ -1,0 +1,40 @@
+---
+description: Rust-first, one band one commit, cargo xtask gate, scoped staging
+globs: "{src/**,tests/**,benches/**,xtask/**,Cargo.toml,deny.toml,.cursor/rules/**}"
+alwaysApply: false
+---
+
+# Rust-first band workflow
+
+- Runtime, API, tests, benches and scripts are Rust (edition 2021):
+  `tests/*.rs`, `benches/*.rs`, automation via `cargo xtask`.
+  **No Python product files**, no Java, no product `.sh`/`.ps1`
+  harnesses. UI is thin HTML/CSS/JS glue only.
+- Search code with `rg`, not grep.
+- One band = at most 10 related tasks in this repo, finished with
+  **one commit**. Never fold several bands into one commit, and
+  never push mid-band.
+- Update `docs/HANDOFF_NEW_SESSION.md` in the same commit as the
+  work it describes: branch, gate numbers, what changed, what
+  remains, exact next band, open owner decisions listed apart.
+
+## Gate — one command
+
+```bash
+cargo xtask gate   # fmt --check → clippy -D warnings → cargo test --workspace → cargo-deny licenses+bans (both graphs)
+cargo xtask check  # fast cycle without deny
+```
+
+Report the real numbers (tests passed/failed, clippy warnings,
+ratio). The ratio check is this repo's own UI-glue contract test,
+not `gsv-loc-audit` (that binary audits only the GSV tree).
+
+## Git hygiene
+
+- Stage files **by name**; never `git add -A`.
+- Never stage `.env*`, `*.pem` / `*.key`, or `data/*` except
+  `data/.gitkeep`.
+- Conventional Commits: `<type>(<scope>): <subject>`, with a body
+  naming what changed and which cargo commands actually ran.
+- No amend after push, no force-push, no `--no-verify` unless the
+  owner asks.

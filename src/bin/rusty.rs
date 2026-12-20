@@ -40,7 +40,7 @@ fn main() {
             println!("  wsp-battery <read|fix|meta|write|sys> [--seed N] [--weights OUT.bin] [--answer FILE]  WeightBench-informed WSP battery v2 fixtures");
             println!("  battery --battery <json> [--serve URL] [--max-tokens N] [--out FILE] [--only ids] [--compare baseline.jsonl]  replay the frozen WSP probe set against a running serve");
             println!(
-                "  serve [--port N] [--host H] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
+                "  serve [--port N] [--host H] [--api-key K] [--patch <wsp>]  OpenAI-compat HTTP, LAN-first :8092 (PH-501a/507, EN-8; :8090 is rebook view)"
             );
             println!("  heartbeat                 stamp GSV keep-live file   (PH-504)");
             println!("  node                      Wi-Fi slave runtime        (band B7)");
@@ -3484,6 +3484,7 @@ fn serve_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
     let mut host = "0.0.0.0".to_string();
     let mut model_path: Option<String> = None;
     let mut patch_file: Option<String> = None;
+    let mut api_key: Option<String> = None;
     let mut vision_prefix: Option<String> = None;
     let mut vision_at: Option<usize> = None;
     while let Some(a) = args.next() {
@@ -3499,6 +3500,7 @@ fn serve_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
             "--host" => host = args.next().unwrap_or_else(|| "0.0.0.0".to_string()),
             "--model" | "-m" => model_path = args.next(),
             "--patch" => patch_file = args.next(),
+            "--api-key" => api_key = args.next(),
             "--vision-prefix" => vision_prefix = args.next(),
             "--vision-at" => {
                 vision_at = args.next().and_then(|v| v.parse::<usize>().ok());
@@ -3512,6 +3514,21 @@ fn serve_cmd<A: Iterator<Item = String>>(mut args: A) -> ! {
                 std::process::exit(2);
             }
         }
+    }
+    // Opt-in auth: --api-key wins, else RUSTY_API_KEY from the environment.
+    // Handed to serve.rs through the env var it reads once at first request.
+    if let Some(k) = &api_key {
+        std::env::set_var("RUSTY_API_KEY", k);
+    }
+    let key_set = std::env::var("RUSTY_API_KEY")
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
+    if !rusty_engine::serve::is_loopback_host(&host) && !key_set {
+        eprintln!(
+            "SECURITY WARNING: rusty serve on {host}:{port} (non-loopback) with NO API key — \
+             anyone who can reach this port can run inference. Set --api-key / RUSTY_API_KEY, \
+             or --host 127.0.0.1, and never expose raw to the internet."
+        );
     }
     let addr = format!("{host}:{port}");
     rusty_engine::log::log_line(

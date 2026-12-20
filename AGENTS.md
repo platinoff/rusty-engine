@@ -24,7 +24,7 @@ of llama-rs/poolAI. GSV is the **mother hub / master**. Canon сесії:
   `docs/NEXT_SESSION_PROMPT.md` § «Session wire».
 - **Concept/Arch/Roadmap** — `docs/concept.md`, `docs/ARCHITECTURE.md`, `docs/roadmap.md` (bands B0–B11, `PH-<band><seq>`).
 - **License** MIT (`LICENSE`, `Copyright (c) 2026 platinoff / Madevinc`) — публікований MIT-двигун.
-- Tests: `cargo xtask check` (→ `cargo fmt --all` → `cargo clippy --all-targets -- -D warnings` → `cargo test`).
+- Tests: `cargo xtask gate` (fmt `--check` → clippy `-D warnings` → `cargo test --workspace` → cargo-deny licenses+bans both graphs; timed, fail-fast). `cargo xtask check` — швидкий цикл без deny.
 - Ratio: Rust **95–100%**; UI — тонкий glue, не heavy JS. Plugin-гейти (з B10):
   `tests/ui_glue_contracts.rs` (LOC-ratchet ≥0.95 + UI-інваріанти). **Не** `gsv-loc-audit` —
   його бін містить `CARGO_MANIFEST_DIR` і аудитує лише GSV-дерево, не plugin.

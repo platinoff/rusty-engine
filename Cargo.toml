@@ -63,6 +63,18 @@ memmap2 = "0.9.11"
 # replay). Pure Rust, no transitive native deps — GSV main crate already pins 1.x.
 serde_json = "1.0"
 
+# Weak-hardware dev loop (measured 2026-12-18, Linux 4 CPU, clean
+# `cargo test --no-run` in a fresh target dir): debug=1 (line tables only,
+# backtraces keep file:line) vs the default debug=2 gave 65.6s -> 53.2s
+# clean (-19%), 12.4s -> 10.3s touch-rebuild (-17%), target 784 -> 590 MB
+# (-25%). Same setting gsv-fruttyfly already ships. For a debugger session
+# needing full debuginfo: `cargo build --config profile.dev.debug=true`.
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1
+
 [profile.release]
 opt-level = 3
 lto = "fat"

@@ -1,0 +1,54 @@
+---
+description: rusty-engine product rules — MoE core, model policy, serve security
+alwaysApply: true
+---
+
+# rusty-engine (product only)
+
+Canon order: GSV hub `AGENTS.md` first, then this repo's `AGENTS.md`,
+`docs/HANDOFF_NEW_SESSION.md`, `docs/NEXT_SESSION_PROMPT.md`,
+`docs/concept.md` + `docs/ARCHITECTURE.md` + `docs/roadmap.md`.
+These rules cover this product only; do not copy GSV globals or
+`.agents/skills/` into this tree, and do not raise a second hub `:9999`.
+
+## Core
+
+- Pure-Rust MoE inference engine, GGUF-first. Router (top-k / sigmoid /
+  noaux_tc group), expert-FFN (SwiGLU), shared-expert merge and quant
+  kernels live in Rust. llama.cpp methods are ported, never linked:
+  no llama.cpp or other C++ engine as the compute core.
+- Orchestration is the GSV-native Rust supervisor (hub `:9999` master,
+  `rusty` slaves; registry/heartbeat/lease/placement, fail-open).
+  Not k3s/Go. Fleet alerts/tickets go through the hub MCP.
+- UI render is Rust (`src/ui.rs`); `ui/js/app.js` is chrome only
+  (theme, sidebar, hotkeys). Never move rendering back into JS and
+  never weaken the UI-glue LOC ratchet below 0.95
+  (`tests/ui_glue_contracts.rs`). Rust ratio stays 95–100%.
+
+## Model policy — do not invent plans
+
+- Target model is **MiniCPM-V 4.7** (owner 2026-10-24, roadmap).
+  Qwen2.5-0.5B is only an internal numeric oracle / golden fixture;
+  Qwen3/Mixtral are not targets. Do not invent new model targets,
+  bands or parity claims — take them from `docs/roadmap.md` and the
+  handoff, or ask the owner.
+- Model files live in `data/` (gitignored); never stage them, and
+  never put tokens/secrets in code or logs.
+
+## Serve / Docker safety
+
+- `rusty serve` API key is **opt-in** (`--api-key` / `RUSTY_API_KEY`,
+  Bearer on everything except `GET /health`). Do not make it
+  mandatory, and do not remove the LAN-bind-without-key
+  `SECURITY WARNING` — both are owner decisions (`SECURITY.md`).
+- Docker is Win/Linux hosts only, via the Rust client, **dry-run by
+  default**; `--live` only with explicit owner consent. Android has
+  no Docker. Never disable the `--live` gate without the owner.
+
+## Build profile
+
+- `[profile.dev]` / `[profile.test]` keep `debug = 1` (measured
+  −19% clean build on weak hardware; backtraces keep file:line).
+  For a full-debuginfo debugger session use
+  `cargo build --config profile.dev.debug=true` instead of editing
+  the profile.
