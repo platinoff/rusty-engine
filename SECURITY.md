@@ -16,6 +16,20 @@ own bands.
   bans, openssl banned) runs in `cargo xtask gate` on both graphs.
   `cargo-audit` was not installed on the audit box, so RUSTSEC coverage is
   via cargo-deny's advisory DB.
+- **T8 cargo-deny pin (2026-12-28):** tool pinned to cargo-deny **0.22.3**
+  in `deny.toml`; `advisories.unmaintained = "all"` and
+  `advisories.unsound = "all"` are now explicit, because 0.22.0 narrowed
+  the `unmaintained` default `all` → `workspace` and added `unsound`
+  defaulting to `workspace` (an empty `[advisories]` would silently stop
+  reporting transitive findings). Measured with cargo-deny 0.22.3 on both
+  graphs (`x86_64-pc-windows-gnu`, `x86_64-unknown-linux-gnu`) before and
+  after the pin: `advisories ok` both times — 0 unmaintained, 0 unsound,
+  0 vulnerability, 0 yanked; `licenses ok, bans ok` both times (only the
+  pre-existing unmatched-allowance warnings). No `ignore` entries added,
+  policy not weakened. The gate deny step still keys on licenses/bans
+  only; it now prints the installed cargo-deny version against the
+  0.22.3 pin (warn-only on mismatch), and the xtask contract test
+  `deny_toml_pins_advisory_scope_all` pins the scope in `deny.toml`.
 - **Unsafe:** present and justified — SIMD kernels (`src/kernel.rs`, AVX2/
   SSE2/NEON dispatch behind runtime feature checks), the `memmap2` model
   mapping (`src/loader.rs`, `unsafe fn open` with a documented `# Safety`
