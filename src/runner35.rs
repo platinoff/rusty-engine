@@ -316,18 +316,6 @@ fn rms_abs(v: &[f32]) -> f32 {
     (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt()
 }
 
-#[cfg(test)]
-mod audit_tests {
-    use super::*;
-
-    #[test]
-    fn rms_abs_basics() {
-        assert_eq!(rms_abs(&[]), 0.0);
-        assert!((rms_abs(&[3.0, 4.0]) - (25.0f32 / 2.0f32).sqrt()).abs() < 1e-6);
-        assert_eq!(rms_abs(&[0.0, 0.0]), 0.0);
-    }
-}
-
 /// `EN-7b`: frozen delta-state of a [`Q35Decoder`] at one sequence position — the GDN
 /// windows, the full-block KV caches, the sequence length, **and** the next-token
 /// logits that ended the prefill. Owns its data so it can live past the decoder.
@@ -710,5 +698,17 @@ impl<'a> Q35Decoder<'a> {
         }
         self.seq_len = snap.seq_len;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn rms_abs_basics() {
+        assert_eq!(rms_abs(&[]), 0.0);
+        assert!((rms_abs(&[3.0, 4.0]) - (25.0f32 / 2.0f32).sqrt()).abs() < 1e-6);
+        assert_eq!(rms_abs(&[0.0, 0.0]), 0.0);
     }
 }

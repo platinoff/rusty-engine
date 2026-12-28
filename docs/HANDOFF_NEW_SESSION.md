@@ -1,5 +1,14 @@
 # HANDOFF_NEW_SESSION — rusty-engine
 
+## Банда clippy-ci-fix 2026-12-28 (Muse Linux, гілка `band/clippy-ci-fix` від main `99bcc1c`)
+- Причина червоного CI #45 на main `99bcc1c` (T8): новий лінт clippy **1.101.0** `items_after_test_module`. CI їде на свіжому stable (`dtolnay/rust-toolchain@master`, `stable-x86_64-pc-windows-gnu`, windows-latest), локальний gate T8 йшов на 1.100.1, де лінта ще нема. Відтворено фактами: на 1.100.1 `cargo clippy --all-targets -D warnings` зелений на обох target-ах (windows-gnu + linux-gnu, свіжі target dir), на 1.101.0 падає `src/runner35.rs:320` — `mod audit_tests` посеред файлу, після нього `Q35Snapshot`/`TraceStep`/`impl Q35Decoder` тощо.
+- Фікс мінімальний, без `allow`: `mod audit_tests` (1 тест `rms_abs_basics`) перенесено в кінець `src/runner35.rs` дослівно. Тести не послаблено, MSRV (`rust-version = "1.85"`) не піднято, workflow не чіпався.
+- Перевірка після фікса на 1.101.0: CI-команда `cargo clippy --all-targets -- -D warnings` PASS на `x86_64-pc-windows-gnu` і на `x86_64-unknown-linux-gnu`.
+- Гейт Linux однією командою `RUSTUP_TOOLCHAIN=stable-x86_64-unknown-linux-gnu cargo xtask gate` (rustc/clippy 1.101.0): **PASS 63.00s** — fmt PASS 0.90s · clippy PASS 15.99s · тести **417 passed / 0 failed / 47 ignored** 45.04s · deny PASS 1.06s licenses+bans обидва графи (`cargo-deny 0.22.3 (pinned)`, лише unmatched-allowance warnings). Ratio без змін (чистий перенос блоку, LOC ті самі) **99.63%**. Windows/MSYS2 не перевірялось; CI на main після пушу — підтвердження.
+- Тікет поза бандою: `cargo clippy --all-targets --workspace` (CI і gate перевіряють тільки кореневий пакет) показує 2 помилки в `xtask` на 1.101.0 (`chunks_exact` з константним розміром, `type_complexity`); окремий фікс або розширення gate на `--workspace` — рішення наступної банди.
+- Файли банди (2): `src/runner35.rs`, `docs/HANDOFF_NEW_SESSION.md`. Один коміт на `band/clippy-ci-fix`, snapshot-push у гілку і той самий snapshot у `main` (Muse сам, власник тільки промт+тап).
+- Відкриті рішення власника без змін: обов'язковий API key на LAN / loopback-дефолт; sccache/nextest/lld; RS27-5 не перевідкривати.
+
 ## Банда T8 cargo-deny 0.22.3 2026-12-28 (Muse Linux, гілка `band/t8-cargo-deny` від main `75bc761`)
 - `deny.toml`: явно `advisories.unmaintained = "all"` + `advisories.unsound = "all"` з обґрунтуванням (cargo-deny 0.22.0 звузив дефолт `unmaintained` all→workspace і додав `unsound` з дефолтом workspace) і піном інструмента cargo-deny **0.22.3**. Політику не послаблено, `ignore` не додано (наявних ignore у файлі не було).
 - xtask: gate друкує версію cargo-deny проти піна 0.22.3 (попереджає, не фейлить; відсутній cargo-deny — як раніше loud SKIP); контрактний тест `deny_toml_pins_advisory_scope_all` у xtask. Gate deny-крок як прийнято в проєкті: тільки licenses+bans обидва графи.
