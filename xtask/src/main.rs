@@ -83,7 +83,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
+    // Padding above makes `msg.len()` a multiple of the 64-byte block.
+    // Index loop, not `chunks_exact(64)`: clippy 1.101 wants `as_chunks`
+    // (stable 1.88), which would raise the workspace MSRV past 1.85.
+    for start in (0..msg.len()).step_by(64) {
+        let chunk = &msg[start..start + 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
                 chunk[i * 4],
@@ -238,6 +242,19 @@ fn capture(prog: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
+/// Clippy invocation shared by the `clippy`/`check` verbs and the gate.
+/// `--workspace` is load-bearing: without it clippy checks only the root
+/// package and xtask itself rots unchecked (clippy 1.101 found 2 errors
+/// here that the root-only gate never saw). Pinned by contract test.
+const CLIPPY_ARGS: &[&str] = &[
+    "clippy",
+    "--all-targets",
+    "--workspace",
+    "--",
+    "-D",
+    "warnings",
+];
+
 fn run_status(prog: &str, args: &[&str]) -> bool {
     Command::new(prog)
         .args(args)
@@ -258,17 +275,11 @@ fn main() {
             )
         }
         "fmt" => run("cargo", &["fmt", "--all"]),
-        "clippy" => run(
-            "cargo",
-            &["clippy", "--all-targets", "--", "-D", "warnings"],
-        ),
+        "clippy" => run("cargo", CLIPPY_ARGS),
         "test" => run("cargo", &["test"]),
         "check" => {
             run("cargo", &["fmt", "--all"]);
-            run(
-                "cargo",
-                &["clippy", "--all-targets", "--", "-D", "warnings"],
-            );
+            run("cargo", CLIPPY_ARGS);
             run("cargo", &["test"]);
         }
         "gate" => {
@@ -293,11 +304,10 @@ fn gate() -> bool {
         println!("$ cargo {}", args.join(" "));
         run_status("cargo", args)
     }
-    let steps: [(&str, fn() -> bool); 4] = [
+    type GateStep = (&'static str, fn() -> bool);
+    let steps: [GateStep; 4] = [
         ("fmt", || sh(&["fmt", "--all", "--", "--check"])),
-        ("clippy", || {
-            sh(&["clippy", "--all-targets", "--", "-D", "warnings"])
-        }),
+        ("clippy", || sh(CLIPPY_ARGS)),
         ("test", || sh(&["test", "--workspace"])),
         ("deny", deny),
     ];
@@ -418,6 +428,19 @@ mod tests {
     #[test]
     fn capture_missing_program_is_none() {
         assert!(capture("definitely-not-a-real-program-rusty-xyz", &[]).is_none());
+    }
+
+    /// xtask-clippy contract: the gate's clippy step must cover the whole
+    /// workspace, xtask included — root-only clippy let 2 clippy 1.101
+    /// errors in this file ship unseen.
+    #[test]
+    fn clippy_args_cover_workspace() {
+        assert!(
+            super::CLIPPY_ARGS.contains(&"--workspace"),
+            "clippy must run with --workspace, got {:?}",
+            super::CLIPPY_ARGS
+        );
+        assert!(super::CLIPPY_ARGS.contains(&"--all-targets"));
     }
 
     /// T8 contract: cargo-deny 0.22.0 narrowed the `unmaintained` default
